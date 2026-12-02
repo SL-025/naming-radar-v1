@@ -14,39 +14,20 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
-from flask import Flask, abort, render_template_string, request, send_file
+from flask import Flask, Response, abort, request, send_file
 
 os.environ.setdefault("NR_CACHE_DIR", os.path.join(tempfile.gettempdir(), "nr_cache"))
 
 from . import approvals, config, drafts, excel_out, pipeline  # noqa: E402
+from .ui import PAGE  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
 
-PAGE = """<!doctype html><title>Naming Radar</title>
-<style>body{font:15px/1.5 Arial,sans-serif;max-width:760px;margin:30px auto;padding:0 14px;color:#222}
-h1{font-size:22px}fieldset{border:1px solid #ccc;padding:14px;margin:18px 0}button{padding:8px 16px}
-.note{color:#555;font-size:13px}</style>
-<h1>Naming Radar</h1>
-<p class=note>Finds naming opportunities from public sources, checks them against the Brand Acumen Playbook, and gives you an Excel to review.
-Approve rows, upload the file again, and get Word outreach drafts. Public information only. Nothing is stored.</p>
-<fieldset><legend><b>Step 1.</b> Find opportunities</legend>
-<form method=post action=/find>
-<p>Domain: <input name=domain value="pharma" maxlength=60 required> <span class=note>e.g. pharma, medical, tech, new phones, automobile, or any word</span></p>
-<p>Look back: <input name=days type=number value=14 min=3 max=30 style="width:60px"> days</p>
-<p><label><input type=checkbox name=sample> Use synthetic sample data (no internet needed, fake companies)</label></p>
-<button>Create the Excel</button></form></fieldset>
-<fieldset><legend><b>Step 2.</b> Create outreach drafts from the rows you approved</legend>
-<form method=post action=/draft enctype=multipart/form-data>
-<p>Edited Excel: <input type=file name=xlsx accept=".xlsx" required></p>
-<p>Sender name: <input name=sender value="Shubham Limbachiya" maxlength=60></p>
-<button>Create the Word file</button></form></fieldset>"""
-
-
 @app.get("/")
 def index():
-    return render_template_string(PAGE)
+    return Response(PAGE, mimetype="text/html")
 
 
 @app.post("/find")
