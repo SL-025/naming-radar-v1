@@ -90,5 +90,19 @@ def draft():
     return send_file(out, as_attachment=True, download_name="Outreach_Drafts.docx")
 
 
+# Vercel rewrites every URL to /api/index and Flask can see that path instead of the one the browser used.
+# These two routes make the app work either way: GET shows the page, POST picks the step from what was sent.
+@app.get("/api/index")
+@app.get("/api/index/")
+def index_on_vercel():
+    return index()
+
+
+@app.post("/api/index")
+@app.post("/api/index/")
+def post_on_vercel():
+    return draft() if request.files.get("xlsx") else find()
+
+
 if __name__ == "__main__":
     app.run(debug=False, port=int(os.environ.get("PORT", 5000)))
