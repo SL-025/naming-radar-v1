@@ -1,0 +1,27 @@
+name: Naming Radar (find opportunities)
+# Free on public repositories. Run it from the Actions tab: choose a domain, download the Excel from "Artifacts".
+on:
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: "Domain, e.g. pharma, medical, tech, new phones"
+        default: "pharma"
+      days:
+        description: "Look-back days"
+        default: "14"
+jobs:
+  find:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q tests
+      - name: Find opportunities
+        env:
+          NR_USER_AGENT: "Naming Radar ${{ github.repository_owner }} (set a real contact email in repository settings)"
+        run: python -m naming_radar find --domain "${{ github.event.inputs.domain }}" --days "${{ github.event.inputs.days }}" --out output/opportunities.xlsx
+      - uses: actions/upload-artifact@v4
+        with: { name: naming-opportunities, path: output/opportunities.xlsx }

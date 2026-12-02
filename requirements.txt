@@ -1,0 +1,8 @@
+requests>=2.28
+beautifulsoup4>=4.11
+flask>=3.0
+lxml>=4.9
+openpyxl>=3.1
+python-docx>=1.1
+pytest>=7        # only for `selftest`
+# optional UI:  streamlit>=1.30

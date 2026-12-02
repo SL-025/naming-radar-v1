@@ -1,0 +1,282 @@
+"""Write the review workbook. The human edits this file, sets Approve = Yes, and stage 2 reads it back."""
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
+
+from . import config
+from .contacts import confirm_link
+from .model import Opportunity
+from .pipeline import RunLog
+from .serialize import to_dict
+from .texts import WHY_NAME_NEEDED, WHY_NOW
+
+FONT = "Arial"
+HDR_FILL = PatternFill("solid", start_color="1F3864")
+FILL = {"Pursue + flag to leadership": "C6E0B4", "Pursue": "E2EFDA", "Find contact first": "FFF2CC",
+        "Hold: ask Kim first": "F8CBAD", "Hold: wait": "FCE4D6", "Hold: below 20": "EDEDED",
+        "Hold: conflict": "F4B084", "Research only": "EDEDED", "TEST DATA": "D9D2E9"}
+thin = Side(style="thin", color="BFBFBF")
+BORDER = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+COLS = [  # (header, width)
+    ("#", 8), ("Approve\n(Yes / No / Hold)", 12), ("Call", 20), ("Score\n(/30)", 8), ("Playbook\nthreshold", 16),
+    ("Company / target", 26), ("What needs a name", 22), ("Naming moment", 22),
+    ("How: what happened (verbatim from source)", 60), ("Why a name is needed", 40), ("When: window and timing", 34),
+    ("Why reach out now", 40), ("Person to reach", 22), ("Role", 24), ("Business email\n(only if printed in source)", 26),
+    ("Contact notes and where to confirm", 44), ("Source link(s)", 44), ("Source date(s)", 16),
+    ("Checks (summary)", 44), ("Entry offer", 26), ("Similar past example", 40), ("Before using the example", 30),
+    ("Naming need", 9), ("Timing", 9), ("Budget and scale", 9), ("Decision-maker", 9), ("Credential fit", 9),
+    ("Conflict-free", 9), ("Total (formula)", 9), ("Score reasons", 60), ("Why held", 34), ("Your notes", 30),
+]
+SCORE_COLS = list(range(23, 29))  # W..AB (1-based)
+
+
+def _style_header(ws, row, ncols):
+    for c in range(1, ncols + 1):
+        cell = ws.cell(row=row, column=c)
+        cell.font = Font(name=FONT, bold=True, color="FFFFFF", size=10)
+        cell.fill = HDR_FILL
+        cell.alignment = Alignment(wrap_text=True, vertical="center", horizontal="center")
+        cell.border = BORDER
+
+
+def _fmt_checks(o: Opportunity) -> str:
+    sym = {"pass": "OK", "check": "CHECK", "fail": "FAIL"}
+    return "\n".join(f"[{sym.get(v[0], v[0])}] {k}: {v[1]}" for k, v in o.checks.items() if not k.startswith("_"))
+
+
+def _dates(o: Opportunity) -> str:
+    ds = sorted({s.published.date().isoformat() for s in o.signals if s.published})
+    return ", ".join(ds)
+
+
+def write(opps: list[Opportunity], log: RunLog, path: str | Path, *, banner: str = "") -> Path:
+    wb = Workbook()
+    # ---------------- Read Me
+    rm = wb.active
+    rm.title = "Read Me"
+    lines = [
+        (f"Naming Radar: {log.domain_input} (checked {log.today.isoformat()})", True),
+        (banner, bool(banner)),
+        ("How to use this file", True),
+        ("1. Open the Opportunities sheet. Rows are sorted: pursue first, then holds, then research-only.", False),
+        ("2. Open each Source link. Confirm the quote is really there and still current. Confirm the person on the company website.", False),
+        ("3. Fix anything wrong directly in the sheet (company, product, person, role, email, scores). Your edits are what the drafts use.", False),
+        ("4. Set Approve to Yes for rows you want drafts for. Leave blank or No for the rest. Hold keeps the row for later.", False),
+        ("5. Run: python -m naming_radar draft --xlsx <this file>   (creates the Word outreach file: first email, Day 5 follow-up, Day 12 final note).", False),
+        ("Rules built in (Playbook, 6 Oct 2026)", True),
+        ("Score each opportunity 1 to 5 on six criteria. Pursue at 20 or more out of 30. Flag 25 or more to leadership.", False),
+        ("One signal starts research; two different kinds of signal justify outreach.", False),
+        ("New CEO or CMO: wait 4 to 6 weeks after they start.", False),
+        ("Public information only. Never scrape LinkedIn or people-search sites. Business contact details only. Emails are never guessed.", False),
+        ("Check conflicts first. Never point out a naming problem bluntly. Describe past projects as approved and confirm client permission.", False),
+        ("Scores are rule-based ESTIMATES. Overwrite any score; the total and threshold recalculate.", False),
+        ("What this file is NOT", True),
+        ("It is not a verdict. A person must open the sources and approve each row before any email is drafted or sent.", False),
+        ("Colour key for Call", True),
+    ]
+    for i, (t, b) in enumerate(lines, 1):
+        c = rm.cell(row=i, column=1, value=t)
+        c.font = Font(name=FONT, bold=b, size=12 if i == 1 else 10, color="C00000" if (t == banner and banner) else "000000")
+        c.alignment = Alignment(wrap_text=True, vertical="top")
+    r = len(lines) + 1
+    for call, colr in FILL.items():
+        c = rm.cell(row=r, column=1, value=call)
+        c.fill = PatternFill("solid", start_color=colr)
+        c.font = Font(name=FONT, size=10)
+        r += 1
+    rm.column_dimensions["A"].width = 130
+
+    # ---------------- Opportunities
+    ws = wb.create_sheet("Opportunities")
+    ws.cell(row=1, column=1, value=f"Naming opportunities: {log.domain_input}, worldwide (checked {log.today.isoformat()})").font = Font(name=FONT, bold=True, size=12)
+    ws.cell(row=2, column=1, value=(banner or "Scores are my estimates against the six Playbook criteria (1 to 5 each). Pursue 20+, flag 25+. Open every source before approving.")).font = Font(name=FONT, italic=True, size=9, color="C00000" if banner else "595959")
+    hdr_row = 4
+    for i, (h, w) in enumerate(COLS, 1):
+        ws.cell(row=hdr_row, column=i, value=h)
+        ws.column_dimensions[get_column_letter(i)].width = w
+    _style_header(ws, hdr_row, len(COLS))
+    ws.row_dimensions[hdr_row].height = 42
+    ws.freeze_panes = ws.cell(row=hdr_row + 1, column=7)
+
+    for n, o in enumerate(opps, 1):
+        r = hdr_row + n
+        mom = config.MOMENTS[o.primary_moment]
+        main = next((s for s in o.signals if s.moment == o.primary_moment and s.kind not in ("leadership", "naming_cue")), o.signals[0])
+        uniq, seen_q = [], set()
+        for s in o.signals:
+            if (s.quote, s.url) not in seen_q:
+                seen_q.add((s.quote, s.url))
+                uniq.append(s)
+        how = "\n\n".join(f"“{s.quote}” ({s.publisher or 'source'}, {s.published.date().isoformat() if s.published else 'no date'})"
+                          for s in uniq[:4])
+        when = f"{mom['label']}: typical lead time {mom['lead']}."
+        if o.earliest_outreach:
+            when += f" Earliest outreach after the new-leader wait: {o.earliest_outreach.isoformat()}."
+        pcd = next((s.extra.get("primary_completion") for s in o.signals if s.extra.get("primary_completion")), "")
+        if pcd:
+            when += f" Trial primary completion {pcd}."
+        c = o.contact
+        notes = c.note
+        if c.kind != "named_in_source" or not c.name:
+            notes += f"  Find: {confirm_link(o.company, mom['contact_roles'][0])}"
+        ex = o.example
+        ex_txt = f"{ex['name']} for {ex['client']}: {ex['what']}  [fit: {ex['fit']}, evidence level {ex['level']}]" if ex else "None similar enough in the workbook"
+        row = [
+            o.id, None, o.call, None, None, o.company, o.product or "(not named: confirm)", mom["label"], how,
+            (WHY_NAME_NEEDED[o.primary_moment] + (("\n\nAnalyst note: " + o.analyst_note) if o.analyst_note else "")), when, WHY_NOW[o.primary_moment], c.name, c.role, c.email, notes,
+            "\n".join(dict.fromkeys(s.url for s in o.signals)), _dates(o), _fmt_checks(o), o.entry_offer.capitalize(), ex_txt,
+            ex.get("caution", "") if ex else "",
+        ]
+        for j, v in enumerate(row, 1):
+            ws.cell(row=r, column=j, value=v)
+        names = config.CRITERIA
+        for k, nm in enumerate(names):
+            sc = o.scores.get(nm, (0, ""))
+            cell = ws.cell(row=r, column=SCORE_COLS[0] + k, value=sc[0])
+            cell.font = Font(name=FONT, color="0000FF", size=10)  # blue = editable input
+        ws.cell(row=r, column=29, value=f"=SUM({get_column_letter(23)}{r}:{get_column_letter(28)}{r})")
+        ws.cell(row=r, column=4, value=f"=AC{r}")
+        ws.cell(row=r, column=5, value=f'=IF(C{r}="Research only","one signal kind: research only",IF(D{r}>=25,"25+ flag to leadership",IF(D{r}>=20,"20+ pursue","below 20: hold")))')
+        ws.cell(row=r, column=30, value="\n".join(f"{nm}: {o.scores[nm][0]}: {o.scores[nm][1]}" for nm in names if nm in o.scores))
+        ws.cell(row=r, column=31, value=o.why_hold)
+        ws.cell(row=r, column=32, value="")
+        for j in range(1, len(COLS) + 1):
+            cell = ws.cell(row=r, column=j)
+            if not (SCORE_COLS[0] <= j <= SCORE_COLS[-1]):
+                cell.font = Font(name=FONT, size=10)
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+            cell.border = BORDER
+        ws.cell(row=r, column=3).fill = PatternFill("solid", start_color=FILL.get(o.call, "FFFFFF"))
+        ws.cell(row=r, column=2).fill = PatternFill("solid", start_color="FFFFCC")  # input cell
+        # size the row to its longest wrapped cell so no text is hidden (about 1.15 characters per width unit)
+        import math
+        need = 1
+        for j, (_, w) in enumerate(COLS, 1):
+            v = ws.cell(row=r, column=j).value
+            if isinstance(v, str) and not v.startswith("="):
+                need = max(need, sum(max(1, math.ceil(len(part) / max(1.0, w * 1.15))) for part in v.split("\n")))
+        ws.row_dimensions[r].height = min(400, max(60, 13 * need))
+    last = hdr_row + max(len(opps), 1)
+    dv = DataValidation(type="list", formula1='"Yes,No,Hold"', allow_blank=True, showErrorMessage=True,
+                        errorTitle="Approve", error="Choose Yes, No or Hold")
+    ws.add_data_validation(dv)
+    dv.add(f"B{hdr_row + 1}:B{last + 50}")
+    ws.auto_filter.ref = f"A{hdr_row}:{get_column_letter(len(COLS))}{last}"
+
+    # ---------------- Evidence (one row per signal)
+    ev = wb.create_sheet("Evidence")
+    eh = ["#", "Company", "Signal kind", "Naming moment", "Verbatim quote", "Source link", "Publisher", "Source type", "Date", "Text read", "Where in source"]
+    for i, h in enumerate(eh, 1):
+        ev.cell(row=1, column=i, value=h)
+    _style_header(ev, 1, len(eh))
+    r = 2
+    tl = {"full": "Full text / record", "excerpt": "Excerpt (search/fetch tool)", "summary": "Summary only", "none": "Headline only"}
+    for o in opps:
+        for s in o.signals:
+            vals = [o.id, o.company, config.KINDS[s.kind], config.MOMENTS[s.moment]["label"], s.quote, s.url, s.publisher,
+                    s.tier, s.published.date().isoformat() if s.published else "", tl.get(s.text_level, s.text_level), s.where]
+            for j, v in enumerate(vals, 1):
+                c = ev.cell(row=r, column=j, value=v)
+                c.font = Font(name=FONT, size=10)
+                c.alignment = Alignment(wrap_text=True, vertical="top")
+                c.border = BORDER
+            r += 1
+    for i, w in enumerate([8, 24, 24, 22, 70, 50, 20, 12, 12, 18, 12], 1):
+        ev.column_dimensions[get_column_letter(i)].width = w
+    ev.freeze_panes = "A2"
+
+    # ---------------- Checks
+    ck = wb.create_sheet("Checks")
+    names = []
+    for o in opps:
+        for k in o.checks:
+            if not k.startswith("_") and k not in names:
+                names.append(k)
+    for i, h in enumerate(["#", "Company"] + names, 1):
+        ck.cell(row=1, column=i, value=h)
+    _style_header(ck, 1, 2 + len(names))
+    fills = {"pass": "C6E0B4", "check": "FFE699", "fail": "F4B084"}
+    for r, o in enumerate(opps, 2):
+        ck.cell(row=r, column=1, value=o.id)
+        ck.cell(row=r, column=2, value=o.company)
+        for j, nm in enumerate(names, 3):
+            if nm in o.checks:
+                st, det = o.checks[nm]
+                c = ck.cell(row=r, column=j, value=f"{st.upper()}: {det}")
+                c.fill = PatternFill("solid", start_color=fills.get(st, "FFFFFF"))
+            for cc in (ck.cell(row=r, column=j),):
+                cc.font = Font(name=FONT, size=9)
+                cc.alignment = Alignment(wrap_text=True, vertical="top")
+                cc.border = BORDER
+        ck.row_dimensions[r].height = 80
+    for i in range(1, 3 + len(names)):
+        ck.column_dimensions[get_column_letter(i)].width = 30 if i > 2 else (8 if i == 1 else 24)
+    ck.freeze_panes = "C2"
+
+    # ---------------- Run log
+    lg = wb.create_sheet("Run log")
+    rows = [("Run started", log.started.strftime("%Y-%m-%d %H:%M")), ("Domain typed", log.domain_input),
+            ("Domain profile", log.domain), ("Look-back (days)", ""), ]
+    rows = rows[:3]
+    for k, v in log.counts.items():
+        rows.append((k.replace("_", " "), v))
+    rows.append(("", ""))
+    rows.append(("SOURCES", "status"))
+    for s in log.sources:
+        rows.append((s.name, f"{'OK' if s.ok else 'FAILED'}: {s.count} item(s). {s.note}"))
+    rows.append(("", ""))
+    for n in log.notes:
+        rows.append(("Note", n))
+    for i, (k, v) in enumerate(rows, 1):
+        lg.cell(row=i, column=1, value=k).font = Font(name=FONT, bold=True, size=10)
+        c = lg.cell(row=i, column=2, value=v)
+        c.font = Font(name=FONT, size=10)
+        c.alignment = Alignment(wrap_text=True, vertical="top")
+    lg.column_dimensions["A"].width = 34
+    lg.column_dimensions["B"].width = 110
+
+    # ---------------- screened out (leads that were looked at and set aside, with the reason)
+    if getattr(log, "screened", None):
+        sc = wb.create_sheet("Screened out")
+        for j, h in enumerate(["Company / event", "Why it is not an opportunity (yet)", "Source"], 1):
+            sc.cell(row=1, column=j, value=h)
+        _style_header(sc, 1, 3)
+        for r, row in enumerate(log.screened, 2):
+            for j, v in enumerate(row, 1):
+                c = sc.cell(row=r, column=j, value=v)
+                c.font = Font(name=FONT, size=10)
+                c.alignment = Alignment(wrap_text=True, vertical="top")
+                c.border = BORDER
+            sc.row_dimensions[r].height = 48
+        sc.column_dimensions["A"].width = 36
+        sc.column_dimensions["B"].width = 95
+        sc.column_dimensions["C"].width = 60
+        sc.freeze_panes = "A2"
+
+    # ---------------- hidden data for stage 2
+    dt = wb.create_sheet("_data")
+    dt.cell(row=1, column=1, value="id")
+    dt.cell(row=1, column=2, value="json")
+    for r, o in enumerate(opps, 2):
+        dt.cell(row=r, column=1, value=o.id)
+        js = json.dumps(to_dict(o), ensure_ascii=False)
+        dt.cell(row=r, column=2, value=js)
+    dt.cell(row=1, column=4, value="meta")
+    dt.cell(row=1, column=5, value=json.dumps({"domain": log.domain_input, "today": log.today.isoformat(),
+                                                "synthetic": any(o.synthetic for o in opps)}))
+    dt.sheet_state = "hidden"
+
+    wb.move_sheet("Opportunities", offset=-0)
+    wb.active = wb.sheetnames.index("Opportunities")
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(out)
+    return out

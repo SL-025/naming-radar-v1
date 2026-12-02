@@ -1,0 +1,175 @@
+"""News sources that need no key: Google News RSS, GDELT DOC API, any RSS/Atom feed.
+
+Verified from public documentation (not from this build sandbox, which blocks them):
+  * Google News search feed: https://news.google.com/rss/search?q=...&hl=en-US&gl=US&ceid=US:en
+    ("when:7d" in q limits age; about 100 items max; items carry title, link, pubDate, source)
+  * GDELT DOC 2.0: https://api.gdeltproject.org/api/v2/doc/doc?query=...&mode=artlist&format=json
+    (no key; ask politely, roughly one request per five seconds)
+Run `python -m naming_radar selftest --live` on your own computer to confirm.
+"""
+from __future__ import annotations
+
+import re
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from urllib.parse import quote_plus, urlparse
+
+from .. import http
+from . import Article, SourceReport
+
+WIRE_HOSTS = ("prnewswire.com", "businesswire.com", "globenewswire.com", "newswire.ca", "accesswire.com")
+PRIMARY_HOSTS = ("sec.gov", "clinicaltrials.gov", "fda.gov", "uspto.gov", "euipo.europa.eu", "wipo.int")
+
+
+def tier_for(url: str, publisher: str = "") -> str:
+    h = http.host_of(url)
+    if h.endswith("news.google.com"):
+        return "aggregator"
+    if any(h == p or h.endswith("." + p) for p in PRIMARY_HOSTS):
+        return "primary"
+    if any(h == p or h.endswith("." + p) for p in WIRE_HOSTS) or h.startswith(("ir.", "investor", "investors.", "news.", "newsroom.", "press.")):
+        return "wire"
+    return "news"
+
+
+def _utc_naive(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def _strip_html(s: str) -> str:
+    s = re.sub(r"<[^>]+>", " ", s or "")
+    s = re.sub(r"&nbsp;|&#160;", " ", s)
+    s = re.sub(r"&amp;", "&", s)
+    s = re.sub(r"&quot;|&#34;", '"', s)
+    s = re.sub(r"&#39;|&apos;", "'", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def parse_rss(xml_text: str, *, source: str, query: str = "") -> list[Article]:
+    """Parse RSS 2.0 or Atom with the standard library only."""
+    out: list[Article] = []
+    try:
+        root = ET.fromstring(xml_text.encode("utf-8") if isinstance(xml_text, str) else xml_text)
+    except ET.ParseError:
+        return out
+    ns_atom = "{http://www.w3.org/2005/Atom}"
+    items = root.findall(".//item") or root.findall(f".//{ns_atom}entry")
+    for it in items:
+        def t(tag):
+            e = it.find(tag)
+            return (e.text or "").strip() if e is not None and e.text else ""
+        title = _strip_html(t("title") or t(f"{ns_atom}title"))
+        link = t("link")
+        if not link:
+            le = it.find(f"{ns_atom}link")
+            link = le.get("href", "") if le is not None else ""
+        desc = _strip_html(t("description") or t(f"{ns_atom}summary") or t(f"{ns_atom}content"))
+        pub_raw = t("pubDate") or t(f"{ns_atom}updated") or t(f"{ns_atom}published")
+        pub = None
+        if pub_raw:
+            try:
+                pub = _utc_naive(parsedate_to_datetime(pub_raw))
+            except (TypeError, ValueError):
+                try:
+                    pub = _utc_naive(datetime.fromisoformat(pub_raw.replace("Z", "+00:00")))
+                except ValueError:
+                    pub = None
+        publisher = ""
+        se = it.find("source")
+        if se is not None and se.text:
+            publisher = se.text.strip()
+        # Google News titles end with " - Publisher"
+        if not publisher and " - " in title:
+            publisher = title.rsplit(" - ", 1)[1].strip()
+        if publisher and title.endswith(" - " + publisher):
+            title = title[: -len(publisher) - 3].strip()
+        if not title or not link:
+            continue
+        # Google News descriptions repeat the headline; keep them out of the "summary"
+        if desc.lower().startswith(title.lower()[:40]):
+            desc = ""
+        out.append(Article(title=title, url=link, published=pub, publisher=publisher, summary=desc,
+                           source=source, query=query, tier=tier_for(link, publisher),
+                           text_level="summary" if desc else "none"))
+    return out
+
+
+def google_news(queries: list[str], *, days: int = 14, lang: str = "en-US", country: str = "US",
+                limit_per_query: int = 40) -> tuple[list[Article], SourceReport]:
+    arts: list[Article] = []
+    errors = []
+    for q in queries:
+        full_q = f"{q} when:{days}d"
+        url = (f"https://news.google.com/rss/search?q={quote_plus(full_q)}"
+               f"&hl={lang}&gl={country}&ceid={country}:{lang.split('-')[0]}")
+        try:
+            r = http.get(url)
+            if r.status_code != 200:
+                errors.append(f"HTTP {r.status_code} for '{q[:30]}'")
+                continue
+            arts.extend(parse_rss(r.text, source="google_news", query=q)[:limit_per_query])
+        except Exception as e:  # noqa: BLE001 - a source must never crash the run
+            errors.append(f"{type(e).__name__}: {str(e)[:80]}")
+    return arts, SourceReport("google_news", ok=bool(arts) or not errors, count=len(arts),
+                              note="; ".join(errors[:3]))
+
+
+def parse_gdelt(payload: dict, *, query: str = "") -> list[Article]:
+    out = []
+    for a in payload.get("articles", []) or []:
+        pub = None
+        sd = a.get("seendate", "")
+        if sd:
+            try:
+                pub = datetime.strptime(sd, "%Y%m%dT%H%M%SZ")
+            except ValueError:
+                pub = None
+        url = a.get("url", "")
+        out.append(Article(title=a.get("title", "").strip(), url=url, published=pub,
+                           publisher=a.get("domain", ""), source="gdelt", query=query,
+                           tier=tier_for(url), extra={"language": a.get("language", "")}))
+    return [a for a in out if a.title and a.url]
+
+
+def gdelt(queries: list[str], *, days: int = 14, limit_per_query: int = 50) -> tuple[list[Article], SourceReport]:
+    arts, errors = [], []
+    for q in queries:
+        # GDELT wants short quoted phrases; long boolean strings are rejected as "too long".
+        params = {"query": f"{q} sourcelang:english", "mode": "artlist", "format": "json",
+                  "maxrecords": str(limit_per_query), "timespan": f"{days}d", "sort": "datedesc"}
+        try:
+            r = http.get("https://api.gdeltproject.org/api/v2/doc/doc", params=params)
+            if r.status_code != 200 or not r.text.strip().startswith("{"):
+                errors.append(f"HTTP {r.status_code}: {r.text[:60]!r}")
+                continue
+            arts.extend(parse_gdelt(r.json(), query=q))
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{type(e).__name__}: {str(e)[:80]}")
+    return arts, SourceReport("gdelt", ok=bool(arts) or not errors, count=len(arts), note="; ".join(errors[:3]))
+
+
+# Press-release wires publish RSS by subject. URLs change; keep them in data/feeds.txt so you
+# can fix one without touching code. One URL per line, '#' for comments.
+DEFAULT_FEEDS = [
+    "https://www.prnewswire.com/rss/news-releases-list.rss",
+    "https://www.globenewswire.com/RssFeed/subjectcode/27-Mergers%20And%20Acquisitions/feedTitle/GlobeNewswire%20-%20Mergers%20And%20Acquisitions",
+]
+
+
+def feeds(urls: list[str]) -> tuple[list[Article], SourceReport]:
+    arts, errors = [], []
+    for u in urls:
+        try:
+            r = http.get(u)
+            if r.status_code == 200:
+                arts.extend(parse_rss(r.text, source="feed:" + urlparse(u).hostname))
+            else:
+                errors.append(f"HTTP {r.status_code} {u[:50]}")
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{type(e).__name__}: {u[:40]}")
+    return arts, SourceReport("press_feeds", ok=bool(arts) or not errors, count=len(arts), note="; ".join(errors[:3]))

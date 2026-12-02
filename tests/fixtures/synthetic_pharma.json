@@ -1,0 +1,97 @@
+{
+ "_note": "SYNTHETIC. All companies, people and events are invented for testing.",
+ "articles": [
+  {
+   "title": "Veltrax Therapeutics begins Phase 3 pivotal trial of VLX-204 in chronic kidney disease",
+   "url": "https://wire.example.test/veltrax-phase3",
+   "published": "2026-11-24T13:00:00",
+   "publisher": "Example Wire (synthetic)",
+   "summary": "Veltrax Therapeutics has started a Phase 3 pivotal study of VLX-204 in adults with chronic kidney disease.",
+   "text": "Veltrax Therapeutics said it has started a Phase 3 pivotal study of VLX-204 in adults with chronic kidney disease. The company expects topline data in late 2027. Veltrax Therapeutics plans to launch VLX-204 in the United States in 2028 if approved. Dana Whitfield, chief commercial officer of Veltrax, said the company is building its launch team. The company has raised $850 million since its founding.",
+   "tier": "wire"
+  },
+  {
+   "title": "Norlen Pharma to acquire Cadmere Biosciences in $4.2 billion deal",
+   "url": "https://news.example.test/norlen-cadmere",
+   "published": "2026-11-20T09:30:00",
+   "publisher": "Example Business Daily (synthetic)",
+   "summary": "Norlen Pharma agreed to acquire Cadmere Biosciences for $4.2 billion.",
+   "text": "Norlen Pharma agreed to acquire Cadmere Biosciences for $4.2 billion. The combined company will operate under a new name to be announced after closing. Priya Anand, head of integration at Norlen, will lead the transition. Both companies sell prescription medicines in North America."
+  },
+  {
+   "title": "Norlen Pharma to buy Cadmere Biosciences, expects to close in mid-2027",
+   "url": "https://trade.example.test/norlen-buys-cadmere",
+   "published": "2026-11-21T11:00:00",
+   "publisher": "Example Pharma Trade (synthetic)",
+   "summary": "Norlen Pharma will buy Cadmere Biosciences.",
+   "text": "Norlen Pharma will buy Cadmere Biosciences, the companies said on Friday. Closing is expected in mid-2027."
+  },
+  {
+   "title": "Halcyon Medical weighs spin-off of its devices unit",
+   "url": "https://news.example.test/halcyon-spinoff",
+   "published": "2026-11-18T08:00:00",
+   "publisher": "Example Business Daily (synthetic)",
+   "summary": "Halcyon Medical is exploring a spin-off of its medical devices business, patients and hospitals would see no change.",
+   "text": "Halcyon Medical said it is exploring a spin-off of its medical devices business. No decision has been made. Patients and hospitals would see no change in service."
+  },
+  {
+   "title": "Brindle Pharmacy Group appoints Marcus Lee as new chief marketing officer",
+   "url": "https://wire.example.test/brindle-cmo",
+   "published": "2026-11-25T12:00:00",
+   "publisher": "Example Wire (synthetic)",
+   "summary": "Brindle Pharmacy Group named Marcus Lee chief marketing officer.",
+   "text": "Brindle Pharmacy Group announced that Marcus Lee has joined as chief marketing officer. The pharmacy chain plans to refresh its brand identity next year, the company said. Lee previously led marketing at a regional grocer.",
+   "tier": "wire"
+  },
+  {
+   "title": "Quillon Bio sued by rival over 'Zentara' trademark ahead of launch",
+   "url": "https://news.example.test/quillon-zentara",
+   "published": "2026-11-12T10:00:00",
+   "publisher": "Example Legal Report (synthetic)",
+   "summary": "Quillon Bio is facing a trademark lawsuit over the name Zentara, a diabetes drug it plans to launch next year.",
+   "text": "Quillon Bio is facing a trademark lawsuit over the name Zentara, a diabetes drug it plans to launch next year. Quillon Bio plans to launch Zentara in the first half of 2027. A court date has not been set."
+  },
+  {
+   "title": "Marrow Systems to acquire Tidewater Pharma, plans new combined brand",
+   "url": "https://news.example.test/marrow-tidewater",
+   "published": "2026-11-19T10:00:00",
+   "publisher": "Example Business Daily (synthetic)",
+   "summary": "Marrow Systems will acquire Tidewater Pharma. The merged business will take a new name.",
+   "text": "Marrow Systems will acquire Tidewater Pharma for $900 million. The merged business will take a new name. Rhea Okafor, chief marketing officer of Marrow Systems, said the change will be gradual."
+  },
+  {
+   "title": "Pelagic Therapeutics to spin off rare disease unit as new company",
+   "url": "https://wire.example.test/pelagic-spinco",
+   "published": "2026-11-17T14:00:00",
+   "publisher": "Example Wire (synthetic)",
+   "summary": "Pelagic Therapeutics will spin off its rare disease unit.",
+   "text": "Pelagic Therapeutics said the rare disease unit will be known as SpinCo until a name is chosen. The new company would be funded with $300 million and list within a year. The drug pipeline includes treatments for patients with rare genetic disorders.",
+   "tier": "wire"
+  },
+  {
+   "title": "Zephyr Biologics to merge with Corvane Therapeutics, plans new name",
+   "url": "https://news.google.com/rss/articles/SYNTHETICTOKEN",
+   "published": "2026-11-22T16:00:00",
+   "publisher": "Example Aggregator (synthetic)",
+   "summary": "",
+   "text": "",
+   "tier": "aggregator"
+  },
+  {
+   "title": "Oldwick Pharma to acquire Bexley Labs",
+   "url": "https://news.example.test/oldwick-bexley",
+   "published": "2025-03-01T10:00:00",
+   "publisher": "Example Business Daily (synthetic)",
+   "summary": "Oldwick Pharma to acquire Bexley Labs.",
+   "text": "Oldwick Pharma agreed to acquire Bexley Labs."
+  },
+  {
+   "title": "Riverton United wins cup final in extra time",
+   "url": "https://sport.example.test/riverton",
+   "published": "2026-11-28T20:00:00",
+   "publisher": "Example Sport (synthetic)",
+   "summary": "A late goal decided the final.",
+   "text": "A late goal decided the final."
+  }
+ ]
+}

@@ -1,0 +1,233 @@
+"""Orchestrates: collect -> filter -> fetch text -> detect -> group -> verify -> contact -> example -> score -> decide."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from . import config, contacts, extract, score as scoring, verify as verifier
+from .entities import company_key
+from .examples import Examples
+from .model import Opportunity
+from .signals import Signal, detect
+from .sources import Article, SourceReport, offline, rss, trials, edgar
+from .texts import CALL_ORDER
+
+
+@dataclass
+class RunLog:
+    domain_input: str
+    domain: str
+    started: datetime
+    today: date
+    sources: list[SourceReport] = field(default_factory=list)
+    counts: dict = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+    screened: list = field(default_factory=list)   # [(company, why it was screened out, source url)]
+
+
+def _domain_filter(a: Article, keywords: list[str]) -> bool:
+    if not keywords:
+        return True
+    hay = a.haystack.lower()
+    return any(re.search(rf"\b{re.escape(k)}", hay) for k in keywords)
+
+
+def _load_hints(path):
+    """Optional people and notes carried in a research JSON: contact hints (name, role, a verbatim line from an
+    official page, and its URL), rows screened out, and coverage notes."""
+    import json
+    if not path:
+        return [], {}
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return [], {}
+    return d.get("contacts", []), {"notes": d.get("notes", []), "screened": d.get("screened", []),
+                                    "analyst": d.get("analyst", [])}
+
+
+def _apply_hint(o, hints):
+    from .model import Contact
+    key = company_key(o.company)
+    for h in hints:
+        hk = company_key(h["company"])
+        if hk and (hk in key or key in hk):
+            have = contacts._rank(o.contact.role) if o.contact.kind == "named_in_source" else -1
+            if contacts._rank(h["role"]) >= have:
+                o.contact = Contact(name=h["name"], role=h["role"], source_url=h["source_url"], quote=h["quote"],
+                                    kind="named_in_source", note=h.get("note", "Named on an official company page. Confirm the current role before sending."))
+            return
+
+
+def _apply_analyst(o, analyst):
+    """Analyst adjustments from a research file: a reviewer's reasoned override of a rule-based estimate.
+    Each one is shown with its reason and the label 'Analyst', so nobody mistakes it for a rule result."""
+    key = company_key(o.company)
+    for a in analyst:
+        ak = company_key(a["company"])
+        if not (ak and (ak in key or key in ak)):
+            continue
+        if a.get("product"):
+            o.product = a["product"]
+        if a.get("entry_offer"):
+            o.entry_offer = a["entry_offer"]
+        if a.get("angle"):
+            o.analyst_note = a["angle"]
+        for crit, (val, why) in a.get("scores", {}).items():
+            o.scores[crit] = (int(val), "Analyst: " + why)
+        o.total = sum(v[0] for v in o.scores.values())
+        return
+
+
+def collect(domain_key: str, prof: dict, *, days: int, offline_path: str | None, extra_queries: list[str],
+            use_gdelt: bool, feeds: list[str], use_sec: bool, log: RunLog) -> list[Article]:
+    arts: list[Article] = []
+    if offline_path:
+        a, rep = offline.load(offline_path)
+        arts += a
+        log.sources.append(rep)
+        return arts
+    queries = list(prof["queries"]) + list(extra_queries)
+    a, rep = rss.google_news(queries, days=days)
+    arts += a
+    log.sources.append(rep)
+    if use_gdelt:
+        short = [q for q in queries if len(q) < 90][:6]
+        a, rep = rss.gdelt(short, days=days)
+        arts += a
+        log.sources.append(rep)
+    if feeds:
+        a, rep = rss.feeds(feeds)
+        arts += a
+        log.sources.append(rep)
+    if prof.get("use_clinicaltrials"):
+        a, rep = trials.fetch()
+        arts += a
+        log.sources.append(rep)
+    if use_sec and prof.get("use_sec"):
+        a, rep = edgar.fetch(days=days)
+        arts += a
+        log.sources.append(rep)
+    return arts
+
+
+def dedupe(arts: list[Article]) -> list[Article]:
+    seen, out = set(), []
+    for a in arts:
+        k = (re.sub(r"\W+", "", a.title.lower())[:80])
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(a)
+    return out
+
+
+def run(domain: str, *, days: int = 14, today: date | None = None, offline_path: str | None = None,
+        extra_queries: list[str] | None = None, use_gdelt: bool = True, feeds: list[str] | None = None,
+        use_sec: bool = False, fetch_text: bool = True, max_fetch: int = 60, conflicts_path: str | None = None,
+        examples_path: str | None = None, apollo: bool = False, brand_check: bool = False
+        ) -> tuple[list[Opportunity], RunLog, dict[str, Article]]:
+    today = today or date.today()
+    dkey, prof = config.resolve_domain(domain)
+    log = RunLog(domain_input=domain, domain=dkey, started=datetime.now(), today=today)
+    arts = collect(dkey, prof, days=days, offline_path=offline_path, extra_queries=extra_queries or [],
+                   use_gdelt=use_gdelt, feeds=feeds or [], use_sec=use_sec, log=log)
+    log.counts["collected"] = len(arts)
+    arts = dedupe(arts)
+    log.counts["after_dedupe"] = len(arts)
+    cutoff = datetime.combine(today - timedelta(days=days * 4), datetime.min.time())
+    arts = [a for a in arts if not a.published or a.published >= cutoff]
+    # domain filter on headline and summary only (cheap, before any page is opened)
+    kw = prof["keywords"]
+    # Google News / GDELT results already come from domain-specific queries, so they are trusted here
+    # (headlines rarely contain the domain word) and re-checked against the full text after fetching.
+    arts = [a for a in arts if a.source in ("google_news", "gdelt", "web_research") or _domain_filter(a, kw)]
+    log.counts["in_domain"] = len(arts)
+
+    # open the pages that look like a naming moment (title/summary pre-screen) up to max_fetch
+    def prescreen(a: Article) -> bool:
+        return bool(detect(a)) or a.tier in ("wire", "primary")
+
+    cand = [a for a in arts if prescreen(a)]
+    log.counts["pre_screen_hits"] = len(cand)
+    tier_rank = {"primary": 0, "wire": 1, "trade": 2, "news": 3, "aggregator": 4}
+    cand.sort(key=lambda a: (tier_rank.get(a.tier, 5), -(a.published.timestamp() if a.published else 0)))
+    if fetch_text:
+        for a in cand[:max_fetch]:
+            extract.fetch_text(a)
+    # drift check: a trusted-by-query article whose full text never mentions the domain is dropped
+    before = len(cand)
+    cand = [a for a in cand if a.text_level != "full" or a.source not in ("google_news", "gdelt")
+            or _domain_filter(a, kw) or not kw]
+    log.counts["dropped_off_domain_after_fetch"] = before - len(cand)
+    log.counts["full_text"] = sum(1 for a in cand if a.text_level == "full")
+
+    by_url: dict[str, Article] = {a.url: a for a in arts}
+    groups: dict[str, Opportunity] = {}
+    unlinked = 0
+    for a in cand:
+        for s in detect(a):
+            if not s.company:
+                unlinked += 1
+                continue
+            k = company_key(s.company)
+            if k not in groups:
+                groups[k] = Opportunity(key=k, company=s.company, company_conf=s.company_conf, domain=dkey)
+            o = groups[k]
+            if s.company_conf == "high":
+                o.company, o.company_conf = s.company, "high"
+            if not any(x.url == s.url and x.moment == s.moment and x.kind == s.kind for x in o.signals):
+                o.signals.append(s)
+            if s.product and not o.product:
+                o.product = s.product
+    log.counts["signals_unlinked_to_company"] = unlinked
+
+    hints, meta_notes = _load_hints(offline_path)
+    log.notes += meta_notes.get("notes", [])
+    log.screened = meta_notes.get("screened", [])
+    analyst = meta_notes.get("analyst", [])
+    ex = Examples(examples_path)
+    conflicts, loaded = verifier.load_conflicts(conflicts_path)
+    opps = list(groups.values())
+    for i, o in enumerate(opps, 1):
+        hay = {u: by_url[u].haystack for u in {s.url for s in o.signals} if u in by_url}
+        o.scale_text = " ".join(hay.values())[:30000]
+        verifier.verify(o, hay, today, conflicts, loaded)
+        o.primary_moment = scoring.primary_moment(o)
+        mom = config.MOMENTS[o.primary_moment]
+        texts = {u: (by_url[u].text or by_url[u].summary or by_url[u].title) for u in hay}
+        contacts.attach(o, texts)
+        _apply_hint(o, hints)
+        if apollo:
+            from . import apollo as ap
+            if ap.enabled() and o.contact.kind == "none":
+                try:
+                    found = ap.find_contacts(o.company.split("+")[0].strip(), mom["contact_roles"])
+                    if found:
+                        o.contact = found[0]
+                except Exception as e:  # noqa: BLE001
+                    log.notes.append(f"Apollo lookup failed for {o.company}: {type(e).__name__}")
+        o.example = ex.match(o.primary_moment, dkey)
+        if brand_check and o.primary_moment == "drug_approval":
+            for s in o.signals:
+                drug = by_url.get(s.url).extra.get("drug") if s.url in by_url else None
+                if drug:
+                    o.checks["Brand name check"] = ("check", trials.openfda_brand_check(drug))
+        o.entry_offer = mom["offer"]
+        scoring.score(o, today, conflicts_loaded=loaded)
+        _apply_analyst(o, analyst)
+        scoring.decide(o, today)
+        o.id = f"{dkey[:3].upper()}-{i:03d}"
+    order = {c: i for i, c in enumerate(CALL_ORDER)}
+    opps.sort(key=lambda o: (order.get(o.call, 99), -o.total))
+    for i, o in enumerate(opps, 1):
+        o.id = f"{dkey[:3].upper()}-{i:03d}"
+    log.counts["opportunities"] = len(opps)
+    log.counts["actionable"] = sum(1 for o in opps if o.call.startswith("Pursue") or o.call == "Find contact first")
+    if not ex.loaded:
+        log.notes.append("Past-examples workbook not found: no past examples attached.")
+    if not loaded:
+        log.notes.append("No conflicts list loaded (data/conflicts.txt): every row shows 'conflict check pending'.")
+    return opps, log, by_url

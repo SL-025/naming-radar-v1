@@ -1,0 +1,4 @@
+# Extra RSS feeds (press-release wires, company newsrooms). One URL per line.
+# Wire feed addresses change; if one fails, the Run log says so. Fix or delete the line.
+https://www.prnewswire.com/rss/news-releases-list.rss
+https://www.globenewswire.com/RssFeed/subjectcode/27-Mergers%20And%20Acquisitions/feedTitle/GlobeNewswire%20-%20Mergers%20And%20Acquisitions

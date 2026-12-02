@@ -1,0 +1,3 @@
+# One company name per line. Current clients are not public, so Brand Acumen leadership supplies this list.
+# Any company that matches is held as "Hold: conflict". Leave the file empty and every row shows
+# "conflict check pending" instead of passing silently.
