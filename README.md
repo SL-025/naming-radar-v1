@@ -11,9 +11,10 @@ are optional add-ins that are OFF unless you switch them on.
 ## Two stages, one human in the middle
 
 ```
-python -m naming_radar find  --domain "pharma"            ->  output/Naming_Opportunities_pharma_<date>.xlsx
+python -m naming_radar find  --domain "pharma" --requested 5   ->  output/Naming_Opportunities_pharma_<date>.xlsx
    (you open the Excel, click every source link, fix anything, set Approve = Yes on rows you want)
-python -m naming_radar draft --xlsx output/<that file>    ->  <that file>_Outreach_Drafts.docx
+python -m naming_radar draft --xlsx output/<that file> --ai    ->  <that file>_Outreach_Drafts.docx  (primary + backup emails, researched today)
+python -m naming_radar recheck --xlsx <that file>              ->  same-day check: is any approved company's name now announced?
 ```
 
 ## Set up on your computer (about 5 minutes)
@@ -26,14 +27,78 @@ python -m naming_radar draft --xlsx output/<that file>    ->  <that file>_Outrea
 4. Check the real sources answer from your network: `python -m naming_radar selftest --live`
    (OK / EMPTY / FAILED per source. Please send me any FAILED line: the source may have changed.)
 5. Try it with no internet and fake data first: `python -m naming_radar demo`
-6. Run for real: `python -m naming_radar find --domain "pharma" --days 14`
+6. Run for real: `python -m naming_radar find --domain "pharma" --requested 5` (60-day freshness limit, about 2 minutes)
+7. Optional, free AI wording: `python -m naming_radar llm-check`, then see "Free AI" below.
 
-Useful options: `--extra-query '"naming" medtech'` (add your own search), `--sec` (also SEC EDGAR, experimental),
-`--brand-check` (drug names vs openFDA), `--no-fetch` (headlines only, faster), `--apollo` (see below).
+Useful options: `--extra-query '"naming" medtech'` (add your own search), `--max-queries 24` (how many event searches),
+`--days 60` (freshness limit), `--requested N` (a target, never padded), `--include-covered`, `--no-name-check`, `--no-bing`,
+`--keep-research-only`, `--ai` (free-LLM triage), `--sec` (SEC EDGAR, experimental), `--brand-check` (drug names vs openFDA),
+`--no-fetch` (headlines only, faster), `--apollo` (see below).
+
+## What changed in v2 (10 Dec 2026)
+
+Built from `data/Opportunities_Scraping_on_Web.md` and `data/Outreach_Draft_Rules.md`.
+
+**Search (stage 1)**
+* Searches for EVENTS, not names: "completes carve-out", "new name will be announced", "to launch under a new corporate brand",
+  "joint venture" "binding agreement", "first model" "new platform" ... joined to industry terms, round-robin over ten angles
+  (`queries.py`). Years come from the run date. Your own `--extra-query` is added.
+* Three free no-key sources in parallel: Google News, **Bing News** (new: its links carry the real article address, so the page can
+  be opened and the quote checked; Google News links usually cannot be opened), and GDELT, plus wire feeds. Pages are fetched in
+  parallel with a polite per-site delay. Duplicates keep the copy that can be opened.
+* Step 4 of the guide: for each candidate it searches `"<company>" "new name"` and `rebrand`; an announced name screens the company out.
+* Already-covered list (`data/already_covered.txt`, seeded from section 14 of the guide) plus `output/master_log.csv`, which every
+  live run appends to and reads first.
+* Gates: newest signal within 60 days or **Hold: stale** (with the exact condition that lifts it); two signal kinds; person;
+  new-leader wait; conflict (pending = 3).
+* Excel: **Summary, Scores (real formulas), Evidence, Opportunities, Screened out (days-old formula), Run log, Searches run**.
+  Opportunities also carries Timing risk, the Same-day check, What lifts the hold and Not verified. One-signal rows are listed in
+  Screened out (not in the review sheet) on live runs.
+* `--ai`: a free LLM re-reads the quotes and may set a row aside, or tidy a company name, only by pointing to a phrase copied word
+  for word from the sources. Everything it removes is in Screened out with its reason.
+
+**Outreach (stage 2)**
+* Each approved company is **researched again on the send day**: stage-1 facts plus fresh public news (outlets repeating one story
+  count once), the name check again, and a ranked bank of verified facts (verbatim sentence, outlet, date, link).
+* Emails follow the rules file: "Dear <First>,", hook (their news, a report is written as a report) / story bridge / proof / ask,
+  under 120 words counted on the body only, "With kind regards, Brand Acumen". Day 5 = "A second short story, in case it is more
+  useful." (a different story). Day 12 = "Re: ..." with "This is my last note for now. One thing I noticed: ..." and the easy "no".
+  No hook, or a hook containing a banned word or a dispute: the email opens with the case study instead.
+* **Backup sequence** per company: a different person (different function), a different lead story, a different hook, dated after the
+  primary Day 12, never on a primary send day. Day 0 is always a Wed, Thu or Fri so Day 5 and Day 12 are weekdays (computed in code);
+  last-week-of-December sends say "holiday week, confirm before sending".
+* **End Of Year Outreach (EOY)** is off by default and there is no EOY column in the workbook. When you want it, add a column named
+  `EOY` to the Opportunities sheet (header in row 4) and type `Yes` on each approved company that should get it. Those companies get a
+  differently worded budget message in every email of the sequence, no 120-word limit, and backups sent in January talk about the new
+  year's budgets. Rows without `Yes` get the normal emails. Nothing else needs to change.
+* `--csv` writes a mail-merge file (no email addresses are looked up). `recheck` is the same-day name check.
+* The Word file follows the layout in the rules: result in short, at a glance, per-company block, What I checked (with "Not verified"),
+  primary emails with word counts, backup emails with "Why it differs", Not recommended, Before you send, send log.
+
+## Free AI (optional, anyone can use it)
+
+Wording help is OFF unless you pass `--ai` (or tick the box on the web page). The model is only allowed to reword the verified facts;
+`personalize.py` checks every sentence it returns (numbers, years, names, quoted phrases, report-versus-statement, banned words,
+dashes) and replaces anything that fails with the plain template. The contact's name and email are never sent to it. The Word file
+says which model helped.
+
+| Provider | Key | Notes |
+|---|---|---|
+| Google Gemini | free key from aistudio.google.com/apikey | `GEMINI_API_KEY`. Free-tier prompts may be used by Google. |
+| Groq | free key from console.groq.com/keys | `GROQ_API_KEY`. Fast. |
+| OpenRouter | free key from openrouter.ai/keys | `OPENROUTER_API_KEY`. Only `:free` models are used. |
+| Mistral, Cerebras | free keys | `MISTRAL_API_KEY`, `CEREBRAS_API_KEY` |
+| Ollama | none, runs on your PC | `OLLAMA_MODEL=llama3.1` (nothing leaves your computer) |
+| Pollinations | none | public, best effort: on 10 Dec 2026 it answered HTTP 402/503 at times. Use a free key for dependable results. |
+
+Run `python -m naming_radar llm-check` to see what is ready. Models are discovered from each provider's own list at run time (names
+change often); override with `GROQ_MODEL` etc. On the web page you can paste a key for one request; it is held in memory only, never
+saved or logged. `NR_LLM_KEYLESS=0` or `--no-keyless` turns the no-key public model off. Limits and terms of free tiers change:
+check each provider's page.
 
 ## What each run does
 
-1. **Collect** from free no-key sources: Google News RSS, GDELT, press-release RSS feeds (data/feeds.txt),
+1. **Collect** from free no-key sources: Google News RSS, Bing News RSS, GDELT, press-release RSS feeds (data/feeds.txt),
    ClinicalTrials.gov API v2 (pharma: industry-sponsored Phase 3 or 2/3, primary completion 6 to 24 months out),
    optional SEC EDGAR full-text search.
 2. **Open** the pages that look like a naming moment (obeys robots.txt, one request per second per site, never
@@ -70,9 +135,7 @@ held. With no list, every row says "conflict check pending" rather than passing.
 - **Apollo** (`--apollo`): set `APOLLO_API_KEY`. Used only when no person was found in the sources. UNTESTED here:
   check parameter names in docs.apollo.io. People API Search uses no credits and needs a master key but returns no
   emails; enrichment uses credits. A person still approves every contact.
-- **Wording polish** (`draft --polish`): set `OLLAMA_MODEL` (local, free) or `GEMINI_API_KEY` (free tier). UNTESTED
-  against a real model. A rewrite is accepted only if every number, name and link survives and no forbidden phrase
-  appears; otherwise the plain template is used (this guard is tested).
+- **Wording polish**: replaced by the free-AI section above (`draft --ai`). `llm.polish()` and its guard remain for callers that want them.
 
 ## Put it online for others (free)
 
@@ -82,12 +145,15 @@ For long live runs use your computer or the included GitHub Actions workflow ins
 
 ## What was tested, and what was not
 
-Tested here (62 automated tests): rules and thresholds, signal detection for all ten moments, verbatim-quote check,
+Tested here (174 automated tests; the first 62 are from v1): rules and thresholds, signal detection for all ten moments, verbatim-quote check,
 two-signal rule, new-leader wait dates, dispute and conflict holds, no guessed emails, personal-email removal, past-example
 similarity, Excel round-trip (including a user inserting a column), Word layout and email rules, web wrapper flow,
 graceful handling when every source fails, and the live code path against a *fake* network.
-NOT tested: the real servers. My build sandbox blocks Google News, GDELT, SEC, ClinicalTrials.gov and openFDA, so
-field names and query syntax for those come from public documentation. Run `selftest --live` on your computer first.
+v2 live checks (10 Dec 2026): Google News and Bing News searches, page fetching, the name check, send-day research and the Word
+build were run against the real web; the free public model answered at times and returned HTTP 402/503 at others. NOT tested with
+a real key: Gemini, Groq, OpenRouter, Mistral, Cerebras and Ollama (no keys were available), nor Vercel, nor SEC EDGAR, ClinicalTrials.gov
+and openFDA in v2. The Excel formulas were checked structurally and by re-computing the Call in Python; LibreOffice was not available
+to recalculate them, so open the file once in Excel and confirm there are no #REF or #NAME errors. Run `selftest --live` first.
 The sample files in `samples/` use SYNTHETIC companies and must never be sent.
 
 ## Rules baked in (Playbook, 6 Oct 2026)
@@ -111,6 +177,8 @@ the Playbook rules above; they do not replace them.
   useful with no ask, and an easy way to say no. Then stop. (`emails.DAY12_MODE = "entry_offer"` restores the earlier Playbook Day 12.)
 * A strong same-field example from the examples workbook (e.g. Acelity for a medical-devices merger) leads Email 1 when no deck story is
   from the prospect's own field; the deck's story is then used on Day 5.
+* (v2: the email wording, Day 5 and Day 12 text and sign-off now follow `data/Outreach_Draft_Rules.md`; where that file and this
+  section differ, the rules file wins.)
 * `naming_radar/lint.py` checks every email: length, banned words, "I named", and the decks' fact traps (Celestiq/Escalade are three
   syllables, Kobalt with a K, Baja Blast "launched in 2004", no Galaxy year, Valeant never in an introduction, BASF's 11%/23% attributed,
   only the 91% / 89% rates quoted, no pricing or safety comments). The Word file shows the result under each email.

@@ -28,6 +28,7 @@ EXCEL (approved rows) --> Word: tables on top, per company: proof, why, person, 
 
 ## Free data sources used
 - Google News RSS search feed (about 100 items per search, no summary, links go through Google News).
+- Bing News RSS (`/news/search?q=...&format=rss&qft=sortbydate="1"`): newest first, links unwrap to the real article.
 - GDELT DOC 2.0 (no key; I treat it as one request per 5 seconds).
 - Press-release RSS feeds you list in data/feeds.txt.
 - ClinicalTrials.gov API v2 (no key; cursor paging with nextPageToken).
@@ -35,16 +36,19 @@ EXCEL (approved rows) --> Word: tables on top, per company: proof, why, person, 
 - openFDA (240 requests per minute and 1,000 per day per IP without a key) for the optional drug-name check.
 
 ## How you can check whether it works (in order)
-1. `python -m naming_radar selftest` (62 tests, no internet).
+1. `python -m naming_radar selftest` (174 tests, no internet).
 2. `python -m naming_radar demo` and open the two files in output/ (synthetic data).
 3. `python -m naming_radar selftest --live` on your computer.
 4. `python -m naming_radar find --domain pharma --days 14`; open the Run log sheet first, then 3 rows: click every source link.
 5. Approve one row, run `draft`, read the three emails, edit in your own voice.
+   End Of Year Outreach is optional: before `draft`, add a column named `EOY` (header in row 4 of Opportunities) and type `Yes` on the approved companies that should get it. No EOY column, or any value other than Yes, means normal emails.
 Compare the first live result with what I found by hand for the same domain; differences show what the rules miss.
 
 ## Known weak spots (be sceptical of these)
 - Company and product names are guessed from headlines with rules, not an NLP model. The Excel marks them "confirm".
-- Google News links are often opaque; then only the headline is checked and the row says "Headline/summary only".
+- Google News links are often opaque (only the headline can be checked, and the row says so). Bing News links carry the real address, so v2 adds Bing to read more pages.
+- The free public AI model (no key) is best effort and was seen answering HTTP 402/503; a free Gemini, Groq or OpenRouter key is the dependable route.
+- AI triage and wording help are optional and fact-checked by code, but they are a free model's reading: the human review in Excel stays the real gate.
 - Paywalled and JavaScript pages return no text.
 - Budget scores default to 3 when the source gives no amount.
 - Scores are estimates; the Playbook's final call is yours and leadership's.

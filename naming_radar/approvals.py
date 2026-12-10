@@ -22,6 +22,7 @@ EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+$
 class Approved:
     opp: Opportunity
     over_hold: bool = False
+    eoy: bool = False          # only True when the reviewer added an EOY column and typed Yes on this row
     notes: str = ""
     warnings: list[str] = field(default_factory=list)
 
@@ -63,6 +64,7 @@ def read_approved(path: str | Path) -> tuple[list[Approved], dict, list[str]]:
     c_co, c_prod = _find(cm, "company", 5), _find(cm, "what needs a name", 6)
     c_name, c_role, c_mail = _find(cm, "person to reach", 12), _find(cm, "role", 13), _find(cm, "business email", 14)
     c_notes = _find(cm, "your notes", 31)
+    c_eoy = next((v for k, v in cm.items() if k == "eoy" or k.startswith("eoy ") or k.startswith("end of year")), None)  # optional, added by hand
     c_scores = [_find(cm, nm.lower(), 22 + k) for k, nm in enumerate(config.CRITERIA)]
     out: list[Approved] = []
     problems: list[str] = []
@@ -112,7 +114,45 @@ def read_approved(path: str | Path) -> tuple[list[Approved], dict, list[str]]:
             warns.append(f"Approved over a hold or low score ({o.call}, {o.total}/30). Reason: {o.why_hold or 'score below 20'}.")
         if not o.contact.name:
             warns.append("No named person: the draft greeting says [NAME TO CONFIRM].")
-        out.append(Approved(opp=o, over_hold=held, notes=_s(row[c_notes].value), warnings=warns))
+        eoy = False
+        if c_eoy is not None and c_eoy < len(row):
+            ev = _s(row[c_eoy].value).lower()
+            eoy = ev in ("yes", "y")
+            if ev and ev not in ("yes", "y", "no", "n"):
+                warns.append(f"EOY value '{ev}' is not Yes or No: normal (non-EOY) emails are drafted.")
+        out.append(Approved(opp=o, over_hold=held, eoy=eoy, notes=_s(row[c_notes].value), warnings=warns))
     if not out:
         problems.append("No rows have Approve = Yes. Nothing to draft.")
     return out, meta, problems
+
+
+def read_not_recommended(path: str | Path, today=None) -> list[tuple[str, str, str]]:
+    """(company, "newest news: date, N days old", reason) for every row that was not approved, plus the Screened out sheet."""
+    from datetime import date as _date
+    today = today or _date.today()
+    wb = load_workbook(path, data_only=False)
+    out: list[tuple[str, str, str]] = []
+
+    def age(d) -> str:
+        try:
+            dd = d.date() if hasattr(d, "date") else _date.fromisoformat(str(d)[:10])
+            return f"{dd.isoformat()}, {(today - dd).days} days old"
+        except (ValueError, TypeError):
+            return "date not shown"
+
+    ws = wb["Opportunities"]
+    cm = _colmap(ws)
+    c_id, c_app, c_co = _find(cm, "#", 0), _find(cm, "approve", 1), _find(cm, "company", 5)
+    c_call, c_dates, c_why = _find(cm, "call", 2), _find(cm, "source date", 17), _find(cm, "why held", 30)
+    for row in ws.iter_rows(min_row=5):
+        if not _s(row[c_id].value) or _s(row[c_app].value).lower() in ("yes", "y"):
+            continue
+        dates = _s(row[c_dates].value).split(",")
+        newest = dates[-1].strip() if dates and dates[-1].strip() else ""
+        reason = f"{_s(row[c_call].value)}" + (f": {_s(row[c_why].value)}" if _s(row[c_why].value) else "")
+        out.append((_s(row[c_co].value), age(newest) if newest else "date not shown", reason + " (not approved in the review)"))
+    if "Screened out" in wb.sheetnames:
+        for r in wb["Screened out"].iter_rows(min_row=2, values_only=True):
+            if r[0]:
+                out.append((str(r[0]), age(r[1]) if r[1] else "date not shown", str(r[3] or "")))
+    return out

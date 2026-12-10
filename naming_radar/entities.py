@@ -27,10 +27,31 @@ SUBJ = re.compile(
 OBJ_SUED = re.compile(rf"\b(?P<a>{ORG})\s+(?:sued|sues|files? (?:a )?(?:lawsuit|suit) against)\s+(?P<b>{ORG})")
 
 
+TRAILING_VERBS = {"to", "sell", "sells", "buy", "buys", "acquire", "acquires", "launch", "launches", "names", "appoints", "raises", "plans",
+                  "opens", "will", "set", "moves", "eyes", "weighs", "wins", "gets", "says", "unveils", "announces", "completes", "signs",
+                  "expands", "enters", "cuts", "adds", "hires", "picks", "for", "of", "and", "in", "on", "at", "with", "a", "an", "the"}
+
+
+HEADLINE_VERBS = {"to", "announces", "unveils", "launches", "plans", "sets", "files", "sues", "sued", "appoints", "names", "hires", "expands",
+                  "enters", "rebrands", "renames", "confirms", "reveals", "completes", "says", "gets", "wins", "receives", "accepts",
+                  "submits", "begins", "starts", "initiates", "advances", "enrolls", "reports", "secures", "closes", "raises", "opens",
+                  "signs", "picks", "weighs", "explores", "eyes", "moves", "agrees", "forms", "sells", "buys", "acquires", "completes",
+                  "introduces", "debuts", "adds", "cuts", "taps", "lands", "partners", "invests", "teams", "joins", "clears", "approves"}
+
+
 def clean_org(s: str) -> str:
+    """Tidy a company name taken from a headline. Headline case makes verbs look like names ("Chiron To Sell"), so trailing
+    verbs and prepositions are dropped."""
     s = re.sub(r"\s+", " ", s).strip(" ,.;:-–—")
     s = re.sub(r"\b(?:'s|’s)$", "", s)
-    return s
+    words = s.split()
+    for i in range(1, len(words)):                      # cut at the first verb: "Stryker Expands Into Robotics" -> "Stryker"
+        if words[i].lower() in HEADLINE_VERBS:
+            words = words[:i]
+            break
+    while len(words) > 1 and words[-1].lower().strip(".,") in TRAILING_VERBS:
+        words.pop()
+    return " ".join(words)
 
 
 def valid_org(s: str) -> bool:

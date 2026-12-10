@@ -58,6 +58,12 @@ PAGE = r"""<!doctype html>
   .chip{cursor:pointer;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--ink);padding:6px 12px;border-radius:999px;font-size:13px;transition:all .15s}
   .chip:hover,.chip.on{border-color:var(--accent);background:rgba(76,201,240,.14)}
   .row{display:flex;align-items:center;gap:14px}
+  .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px}
+  @media(max-width:560px){.row2{grid-template-columns:1fr}}
+  select,input[type=password]{width:100%;padding:11px 12px;border-radius:12px;border:1px solid var(--line);background:rgba(8,13,26,.55);color:var(--ink);font-size:14px;outline:none}
+  select:focus,input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(76,201,240,.18)}
+  .aibox{margin-top:8px}.aibox.off{display:none}
+  .hint{margin:8px 0 0;color:var(--muted);font-size:12.5px;line-height:1.45}.hint a{color:var(--accent)}
   input[type=range]{flex:1;accent-color:var(--accent)}
   .val{min-width:74px;text-align:right;color:var(--accent);font-weight:600}
   .toggle{display:flex;align-items:center;gap:10px;margin-top:16px;color:var(--muted);font-size:14px;cursor:pointer;user-select:none}
@@ -138,7 +144,7 @@ PAGE = r"""<!doctype html>
     <section class="card">
       <div class="step"><b>1</b> Find opportunities</div>
       <h2>Create the Excel</h2>
-      <p class="sub">Searches public sources for the last few days and scores each company.</p>
+      <p class="sub">Searches public news for events that create a naming need, opens the pages, checks the name is not already chosen, and scores each company.</p>
       <form id="findForm" autocomplete="off">
         <label for="domain">Domain</label>
         <input id="domain" name="domain" type="text" value="pharma" maxlength="60" required placeholder="e.g. pharma, medical, tech, new phones, automobile">
@@ -149,8 +155,11 @@ PAGE = r"""<!doctype html>
           <button type="button" class="chip" data-v="new phones">New phones</button>
           <button type="button" class="chip" data-v="automobile">Automobile</button>
         </div>
-        <label for="days">Look back</label>
-        <div class="row"><input id="days" name="days" type="range" min="3" max="30" value="14"><span class="val" id="daysVal">14 days</span></div>
+        <label for="days">Freshness limit (newest news must be this recent)</label>
+        <div class="row"><input id="days" name="days" type="range" min="7" max="60" value="60"><span class="val" id="daysVal">60 days</span></div>
+        <label for="requested">How many do you want? (a target, the list is never padded)</label>
+        <input id="requested" name="requested" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="2" placeholder="optional, e.g. 5">
+        <label class="toggle"><input type="checkbox" id="aiFind" name="ai"><span class="sw"></span>Double-check each candidate with a free AI model (can only set a row aside on a quote)</label>
         <label class="toggle"><input type="checkbox" id="sample" name="sample"><span class="sw"></span>Use synthetic sample data (fake companies, no internet needed)</label>
         <button class="btn" id="findBtn" type="submit">Create the Excel</button>
       </form>
@@ -160,21 +169,36 @@ PAGE = r"""<!doctype html>
     <section class="card">
       <div class="step"><b>2</b> After human approval</div>
       <h2>Create the Word drafts</h2>
-      <p class="sub">Upload the Excel with Approve = Yes on the rows you want. Get the Day 0, Day 5 and Day 12 emails.</p>
+      <p class="sub">Upload the Excel with Approve = Yes on the rows you want (up to 8 online). Each company is researched again today, then you get primary and backup emails for Day 0, 5 and 12.</p>
       <form id="draftForm" autocomplete="off">
         <label>Reviewed Excel</label>
         <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose the reviewed Excel file">
           <span id="dropText">Drop the .xlsx here or click to choose</span><strong id="fileName"></strong>
         </div>
         <input id="xlsx" name="xlsx" type="file" accept=".xlsx" hidden>
-        <label for="sender">Sender name</label>
-        <input id="sender" name="sender" type="text" value="Shubham Limbachiya" maxlength="60">
+        <label class="toggle"><input type="checkbox" id="ai" name="ai" checked><span class="sw"></span>Company-specific wording with a free AI model</label>
+        <div id="aiBox" class="aibox">
+          <p class="hint">The model only rewords verified facts. Code checks every number, name and quote, and falls back to the plain template if anything is off. No contact names or emails are ever sent to it.</p>
+          <div class="row2">
+            <select id="ai_provider" name="ai_provider" aria-label="Free AI provider">
+              <option value="">No key: use the free public model</option>
+              <option value="gemini">Google Gemini (free key)</option>
+              <option value="groq">Groq (free key)</option>
+              <option value="openrouter">OpenRouter (free key)</option>
+              <option value="mistral">Mistral (free key)</option>
+              <option value="cerebras">Cerebras (free key)</option>
+            </select>
+            <input id="ai_key" name="ai_key" type="password" autocomplete="off" maxlength="300" placeholder="paste your free key (optional)">
+          </div>
+          <p class="hint">A key you paste is used for this request only. It is never saved or logged. Free keys: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Gemini</a>, <a href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq</a>, <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">OpenRouter</a>.</p>
+        </div>
+        <p class="hint">End Of Year Outreach is off unless you ask for it: add a column named <b>EOY</b> to the Opportunities sheet and type Yes on the companies that should get it.</p>
         <button class="btn alt" id="draftBtn" type="submit">Create the Word file</button>
       </form>
     </section>
   </div>
 
-  <div class="foot"><span>Public information only</span><span>Nothing is stored on the server</span><span>A person approves every contact</span></div>
+  <div class="foot"><span>Public information only</span><span>Nothing is stored on the server; a pasted key is never saved</span><span>A person approves every contact</span></div>
 </div>
 
 <!-- loading screen -->
@@ -209,6 +233,9 @@ PAGE = r"""<!doctype html>
   document.querySelectorAll(".chip").forEach(function(c){c.addEventListener("click",function(){domain.value=c.dataset.v;markChip()})});
   domain.addEventListener("input",markChip); markChip();
   $("days").addEventListener("input",function(){$("daysVal").textContent=this.value+" days"});
+  function syncAi(){$("aiBox").classList.toggle("off",!($("ai").checked||$("aiFind").checked))}
+  $("ai").addEventListener("change",syncAi);$("aiFind").addEventListener("change",syncAi);syncAi();
+  function withKey(form){var fd=new FormData(form);fd.set("ai_provider",$("ai_provider").value);fd.set("ai_key",$("ai_key").value);return fd}
 
   // file picker with drag and drop
   var drop=$("drop"), file=$("xlsx");
@@ -263,9 +290,9 @@ PAGE = r"""<!doctype html>
     var sample=$("sample").checked;
     startLoading("Looking out for naming opportunities for &ldquo;<em>"+esc(d)+"</em>&rdquo;",
       sample?["Loading the synthetic sample data","Applying the Playbook checks","Scoring each opportunity","Building your Excel"]
-            :["Searching news and press releases","Reading the pages that look like a naming moment","Checking every quote against its source","Scoring against the six Playbook criteria","Building your Excel"]);
+            :["Searching news for deals, carve-outs, launches and promised names","Reading the pages that look like a naming moment","Checking every quote against its source","Checking that the name is not already chosen","Scoring against the six Playbook criteria","Building your Excel"]);
     try{
-      var r=await run("/find",new FormData($("findForm")),"Naming_Opportunities.xlsx");
+      var r=await run("/find",withKey($("findForm")),"Naming_Opportunities.xlsx");
       saveBlob(r.blob,r.name); stopLoading();
       popup(true,"Excel is ready","Opportunities are ready for human review. Open the file, click every source link, and set Approve = Yes on the rows you want.");
     }catch(err){stopLoading();popup(false,"Could not create the Excel",err.message||"Network error. Please try again.")}
@@ -274,9 +301,9 @@ PAGE = r"""<!doctype html>
   $("draftForm").addEventListener("submit",async function(e){
     e.preventDefault(); if(busy) return;
     if(!file.files.length){popup(false,"Choose your Excel","Pick the reviewed .xlsx file first (the one with Approve = Yes).");return}
-    startLoading("Writing the outreach drafts",["Reading your approved rows","Matching a case study to each company","Writing the Day 0, Day 5 and Day 12 emails","Running the automatic checks","Building your Word file"]);
+    startLoading("Writing the outreach drafts",["Reading your approved rows","Researching each company in today's news","Checking the name is still unannounced","Matching a case study and writing the emails","Fact-checking every sentence and running the rules","Building your Word file"]);
     try{
-      var r=await run("/draft",new FormData($("draftForm")),"Outreach_Drafts.docx");
+      var r=await run("/draft",withKey($("draftForm")),"Outreach_Drafts.docx");
       saveBlob(r.blob,r.name); stopLoading();
       popup(true,"Word file is ready","Outreach drafts are ready, written only for rows a person approved. Edit them in your own voice and fix any [bracketed] placeholder before sending.");
     }catch(err){stopLoading();popup(false,"Could not create the Word file",err.message||"Network error. Please try again.")}

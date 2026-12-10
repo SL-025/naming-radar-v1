@@ -72,8 +72,9 @@ def verify(opp: Opportunity, haystacks: dict[str, str], today: date, conflicts: 
     if dates:
         newest = max(dates)
         age = (today - newest).days
-        c["Freshness"] = (("pass" if age <= 60 else "check" if age <= max_age_days else "fail"),
-                          f"Newest signal {newest.isoformat()} ({age} days old)")
+        c["Freshness"] = (("pass" if age <= config.FRESH_DAYS else "check" if age <= max_age_days else "fail"),
+                          f"Newest signal {newest.isoformat()} ({age} days old)"
+                          + ("" if age <= config.FRESH_DAYS else f": older than {config.FRESH_DAYS} days, so it is a HOLD until a newer signal appears"))
         newest_kept = newest
     else:
         newest_kept = None

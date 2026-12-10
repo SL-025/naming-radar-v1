@@ -44,6 +44,10 @@ class Opportunity:
     synthetic: bool = False
     scale_text: str = ""
     analyst_note: str = ""   # human/analyst framing added to the "Why a name is needed" cell
+    timing_risk: str = ""    # what could make the opportunity disappear (a reveal, an event) and when
+    same_day_check: str = "" # the exact check to run on every send day
+    lift_condition: str = "" # for a HOLD: the exact condition that lifts it, and who checks it
+    not_verified: str = ""   # what could not be confirmed (titles, dates, quotes without a date)
     id: str = ""
 
     @property

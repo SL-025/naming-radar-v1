@@ -27,7 +27,7 @@ WHY_NOW = {
 }
 
 CALL_ORDER = ["Pursue + flag to leadership", "Pursue", "Find contact first", "Hold: ask Kim first", "Hold: wait",
-              "Hold: below 20", "Hold: conflict", "Research only", "TEST DATA"]
+              "Hold: stale", "Hold: below 20", "Hold: conflict", "Research only", "TEST DATA"]
 
 CHECK_LIST_FOR_SEND = [
     "Open each source link and confirm the facts are still current.",

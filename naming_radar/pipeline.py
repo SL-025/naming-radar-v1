@@ -2,17 +2,28 @@
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import config, contacts, extract, score as scoring, verify as verifier
+from . import config, contacts, covered as coverage, extract, namecheck, queries as qlib, search as searcher
+from . import score as scoring, triage as triager, verify as verifier
 from .entities import company_key
 from .examples import Examples
 from .model import Opportunity
 from .signals import Signal, detect
 from .sources import Article, SourceReport, offline, rss, trials, edgar
 from .texts import CALL_ORDER
+
+
+@dataclass
+class Screened:
+    """A candidate that was looked at and set aside (scraping guide, step 9)."""
+    company: str
+    reason: str
+    newest: date | None = None      # newest news date, if known (days old is a formula in the Excel)
+    url: str = ""
 
 
 @dataclass
@@ -24,7 +35,11 @@ class RunLog:
     sources: list[SourceReport] = field(default_factory=list)
     counts: dict = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
-    screened: list = field(default_factory=list)   # [(company, why it was screened out, source url)]
+    screened: list = field(default_factory=list)       # [Screened]; research files may still give (company, why, url) tuples
+    searches: list = field(default_factory=list)       # [search.SearchRow]: every search that ran
+    plan_topics: str = ""
+    days: int = config.FRESH_DAYS
+    requested: int = 0                                  # how many the user asked for (a target, not a promise)
 
 
 def _domain_filter(a: Article, keywords: list[str]) -> bool:
@@ -82,22 +97,21 @@ def _apply_analyst(o, analyst):
 
 
 def collect(domain_key: str, prof: dict, *, days: int, offline_path: str | None, extra_queries: list[str],
-            use_gdelt: bool, feeds: list[str], use_sec: bool, log: RunLog) -> list[Article]:
+            use_gdelt: bool, feeds: list[str], use_sec: bool, log: RunLog, max_queries: int = 24,
+            use_bing: bool = True) -> list[Article]:
     arts: list[Article] = []
     if offline_path:
         a, rep = offline.load(offline_path)
         arts += a
         log.sources.append(rep)
         return arts
-    queries = list(prof["queries"]) + list(extra_queries)
-    a, rep = rss.google_news(queries, days=days)
+    plan = qlib.build(domain_key, log.domain_input, log.today, max_queries=max_queries, profile_queries=prof["queries"])
+    plan += [qlib.Query("your extra query", q) for q in extra_queries]
+    log.plan_topics = qlib.topics(plan)
+    a, rows, reports = searcher.run(plan, days=days, use_bing=use_bing, use_gdelt=use_gdelt)
     arts += a
-    log.sources.append(rep)
-    if use_gdelt:
-        short = [q for q in queries if len(q) < 90][:6]
-        a, rep = rss.gdelt(short, days=days)
-        arts += a
-        log.sources.append(rep)
+    log.searches += rows
+    log.sources += reports
     if feeds:
         a, rep = rss.feeds(feeds)
         arts += a
@@ -114,36 +128,50 @@ def collect(domain_key: str, prof: dict, *, days: int, offline_path: str | None,
 
 
 def dedupe(arts: list[Article]) -> list[Article]:
-    seen, out = set(), []
+    """One headline once. When the same headline came from several searches, keep the copy we can actually open
+    (a direct link beats an aggregator redirect), then the newest."""
+    def better(a: Article, b: Article) -> bool:
+        ra, rb = (a.tier != "aggregator"), (b.tier != "aggregator")
+        if ra != rb:
+            return ra
+        return (a.published or datetime.min) > (b.published or datetime.min)
+
+    best: dict[str, Article] = {}
+    order: list[str] = []
     for a in arts:
-        k = (re.sub(r"\W+", "", a.title.lower())[:80])
-        if k in seen:
-            continue
-        seen.add(k)
-        out.append(a)
-    return out
+        k = re.sub(r"\W+", "", a.title.lower())[:80]
+        if k not in best:
+            best[k] = a
+            order.append(k)
+        elif better(a, best[k]):
+            best[k] = a
+    return [best[k] for k in order]
 
 
-def run(domain: str, *, days: int = 14, today: date | None = None, offline_path: str | None = None,
+def run(domain: str, *, days: int = config.FRESH_DAYS, today: date | None = None, offline_path: str | None = None,
         extra_queries: list[str] | None = None, use_gdelt: bool = True, feeds: list[str] | None = None,
         use_sec: bool = False, fetch_text: bool = True, max_fetch: int = 60, conflicts_path: str | None = None,
-        examples_path: str | None = None, apollo: bool = False, brand_check: bool = False
+        examples_path: str | None = None, apollo: bool = False, brand_check: bool = False,
+        max_queries: int = 24, use_bing: bool = True, covered_path: str | None = None, master_log: str | None = None,
+        include_covered: bool = False, name_check: bool | None = None, max_name_checks: int = 20, requested: int = 0,
+        fetch_workers: int = 6, name_search=None, keep_research_only: bool | None = None, triage_client=None
         ) -> tuple[list[Opportunity], RunLog, dict[str, Article]]:
     today = today or date.today()
     dkey, prof = config.resolve_domain(domain)
-    log = RunLog(domain_input=domain, domain=dkey, started=datetime.now(), today=today)
+    log = RunLog(domain_input=domain, domain=dkey, started=datetime.now(), today=today, days=days, requested=requested)
     arts = collect(dkey, prof, days=days, offline_path=offline_path, extra_queries=extra_queries or [],
-                   use_gdelt=use_gdelt, feeds=feeds or [], use_sec=use_sec, log=log)
+                   use_gdelt=use_gdelt, feeds=feeds or [], use_sec=use_sec, log=log, max_queries=max_queries,
+                   use_bing=use_bing)
     log.counts["collected"] = len(arts)
     arts = dedupe(arts)
     log.counts["after_dedupe"] = len(arts)
-    cutoff = datetime.combine(today - timedelta(days=days * 4), datetime.min.time())
+    cutoff = datetime.combine(today - timedelta(days=min(days * 4, 180)), datetime.min.time())
     arts = [a for a in arts if not a.published or a.published >= cutoff]
     # domain filter on headline and summary only (cheap, before any page is opened)
     kw = prof["keywords"]
     # Google News / GDELT results already come from domain-specific queries, so they are trusted here
     # (headlines rarely contain the domain word) and re-checked against the full text after fetching.
-    arts = [a for a in arts if a.source in ("google_news", "gdelt", "web_research") or _domain_filter(a, kw)]
+    arts = [a for a in arts if a.source in ("google_news", "bing_news", "gdelt", "web_research") or _domain_filter(a, kw)]
     log.counts["in_domain"] = len(arts)
 
     # open the pages that look like a naming moment (title/summary pre-screen) up to max_fetch
@@ -155,11 +183,12 @@ def run(domain: str, *, days: int = 14, today: date | None = None, offline_path:
     tier_rank = {"primary": 0, "wire": 1, "trade": 2, "news": 3, "aggregator": 4}
     cand.sort(key=lambda a: (tier_rank.get(a.tier, 5), -(a.published.timestamp() if a.published else 0)))
     if fetch_text:
-        for a in cand[:max_fetch]:
-            extract.fetch_text(a)
+        # pages are opened in parallel; http.py still gives every site its own polite time slots
+        with ThreadPoolExecutor(max_workers=max(1, fetch_workers)) as ex:
+            list(ex.map(extract.fetch_text, cand[:max_fetch]))
     # drift check: a trusted-by-query article whose full text never mentions the domain is dropped
     before = len(cand)
-    cand = [a for a in cand if a.text_level != "full" or a.source not in ("google_news", "gdelt")
+    cand = [a for a in cand if a.text_level != "full" or a.source not in ("google_news", "bing_news", "gdelt")
             or _domain_filter(a, kw) or not kw]
     log.counts["dropped_off_domain_after_fetch"] = before - len(cand)
     log.counts["full_text"] = sum(1 for a in cand if a.text_level == "full")
@@ -186,11 +215,30 @@ def run(domain: str, *, days: int = 14, today: date | None = None, offline_path:
 
     hints, meta_notes = _load_hints(offline_path)
     log.notes += meta_notes.get("notes", [])
-    log.screened = meta_notes.get("screened", [])
+    log.screened = [Screened(c, why, None, url) for c, why, url in (tuple(x) + ("",) * (3 - len(x)) for x in meta_notes.get("screened", []))]
     analyst = meta_notes.get("analyst", [])
     ex = Examples(examples_path)
     conflicts, loaded = verifier.load_conflicts(conflicts_path)
     opps = list(groups.values())
+
+    def newest_of(o: Opportunity) -> date | None:
+        ds = [s.published.date() for s in o.signals if s.published]
+        return max(ds) if ds else None
+
+    # step 1 of the guide: skip companies already covered in earlier files
+    if not include_covered:
+        cov = coverage.load(covered_path, master_log)
+        kept = []
+        for o in opps:
+            hit = coverage.match(o.company, cov) if cov else None
+            if hit:
+                log.screened.append(Screened(o.company, f"Already covered: {hit.label}" + (f", {hit.when}" if hit.when else ""),
+                                             newest_of(o), o.signals[0].url))
+            else:
+                kept.append(o)
+        log.counts["skipped_already_covered"] = len(opps) - len(kept)
+        opps = kept
+
     for i, o in enumerate(opps, 1):
         hay = {u: by_url[u].haystack for u in {s.url for s in o.signals} if u in by_url}
         o.scale_text = " ".join(hay.values())[:30000]
@@ -219,15 +267,69 @@ def run(domain: str, *, days: int = 14, today: date | None = None, offline_path:
         scoring.score(o, today, conflicts_loaded=loaded)
         _apply_analyst(o, analyst)
         scoring.decide(o, today)
-        o.id = f"{dkey[:3].upper()}-{i:03d}"
+
+    # optional AI triage: a free model re-reads the quotes; it can only set a row aside on a phrase copied word for word
+    if triage_client is not None and triage_client.available():
+        opps, dropped, tnotes = triager.run(opps, log.domain_input, triage_client)
+        for o, why in dropped:
+            log.screened.append(Screened(o.company, why, newest_of(o), o.signals[0].url))
+        log.notes += tnotes
+        log.counts["ai_triage_set_aside"] = len(dropped)
+
+    # step 5: one kind of signal is not enough. Live runs list those rows in "Screened out" instead of flooding the review sheet.
+    keep_ro = (offline_path is not None) if keep_research_only is None else keep_research_only
+    if not keep_ro:
+        kept = []
+        for o in opps:
+            if o.call == "Research only":
+                kinds = ", ".join(sorted(config.KINDS[k] for k in o.kinds)) or "none"
+                log.screened.append(Screened(o.company, f"One kind of signal only ({kinds}): needs a second, different kind within {config.FRESH_DAYS} days. "
+                                                        + (o.why_hold or ""), newest_of(o), o.signals[0].url))
+            else:
+                kept.append(o)
+        log.counts["one_signal_kind_screened"] = len(opps) - len(kept)
+        opps = kept
+
+    # step 4 of the guide: is the name already chosen? A name found in the sources themselves screens the company out.
+    if config.SCREEN_NAME_CHOSEN:
+        kept = []
+        for o in opps:
+            if "name_decided" in o.flags:
+                log.screened.append(Screened(o.company, "Name chosen: the sources already give the new name", newest_of(o),
+                                             next((s.url for s in o.signals if "name_decided" in s.flags), o.signals[0].url)))
+            else:
+                kept.append(o)
+        opps = kept
+
+    # ... and a search for "<company> new name" / "<company> rebrand" on the strongest candidates.
+    do_check = (not offline_path) if name_check is None else name_check
+    if do_check:
+        cands = sorted((o for o in opps if o.call != "Research only"), key=lambda o: -o.total)[:max_name_checks]
+        results = namecheck.check_many([o.company for o in cands], days=max(days, 90), searcher=name_search)
+        log.counts["name_checks_run"] = len(cands)
+        drop = set()
+        for o in cands:
+            nc = results[o.company]
+            if nc.status == "chosen":
+                log.screened.append(Screened(o.company, "Name chosen: " + nc.detail(), newest_of(o), nc.url or o.signals[0].url))
+                drop.add(o.key)
+            else:
+                o.checks["Name check (search)"] = ("pass" if nc.status == "clear" else "check", nc.detail())
+        opps = [o for o in opps if o.key not in drop]
+
+    for o in opps:
+        scoring.annotate(o, today)
     order = {c: i for i, c in enumerate(CALL_ORDER)}
     opps.sort(key=lambda o: (order.get(o.call, 99), -o.total))
     for i, o in enumerate(opps, 1):
         o.id = f"{dkey[:3].upper()}-{i:03d}"
     log.counts["opportunities"] = len(opps)
     log.counts["actionable"] = sum(1 for o in opps if o.call.startswith("Pursue") or o.call == "Find contact first")
+    log.counts["screened_out"] = len(log.screened)
     if not ex.loaded:
         log.notes.append("Past-examples workbook not found: no past examples attached.")
     if not loaded:
         log.notes.append("No conflicts list loaded (data/conflicts.txt): every row shows 'conflict check pending'.")
+    if requested and log.counts["actionable"] < requested:
+        log.notes.append(f"{requested} requested, {log.counts['actionable']} qualify. The list was not padded.")
     return opps, log, by_url

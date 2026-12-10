@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -10,7 +10,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from . import config
+from . import config, schedule
 from .contacts import confirm_link
 from .model import Opportunity
 from .pipeline import RunLog
@@ -20,7 +20,7 @@ from .texts import WHY_NAME_NEEDED, WHY_NOW
 FONT = "Arial"
 HDR_FILL = PatternFill("solid", start_color="1F3864")
 FILL = {"Pursue + flag to leadership": "C6E0B4", "Pursue": "E2EFDA", "Find contact first": "FFF2CC",
-        "Hold: ask Kim first": "F8CBAD", "Hold: wait": "FCE4D6", "Hold: below 20": "EDEDED",
+        "Hold: ask Kim first": "F8CBAD", "Hold: wait": "FCE4D6", "Hold: stale": "FCE4D6", "Hold: below 20": "EDEDED",
         "Hold: conflict": "F4B084", "Research only": "EDEDED", "TEST DATA": "D9D2E9"}
 thin = Side(style="thin", color="BFBFBF")
 BORDER = Border(left=thin, right=thin, top=thin, bottom=thin)
@@ -34,6 +34,7 @@ COLS = [  # (header, width)
     ("Checks (summary)", 44), ("Entry offer", 26), ("Similar past example", 40), ("Before using the example", 30),
     ("Naming need", 9), ("Timing", 9), ("Budget and scale", 9), ("Decision-maker", 9), ("Credential fit", 9),
     ("Conflict-free", 9), ("Total (formula)", 9), ("Score reasons", 60), ("Why held", 34), ("Your notes", 30),
+    ("Timing risk", 40), ("Same-day check (every send day)", 44), ("What lifts the hold", 40), ("Not verified", 44),
 ]
 SCORE_COLS = list(range(23, 29))  # W..AB (1-based)
 
@@ -148,6 +149,10 @@ def write(opps: list[Opportunity], log: RunLog, path: str | Path, *, banner: str
         ws.cell(row=r, column=30, value="\n".join(f"{nm}: {o.scores[nm][0]}: {o.scores[nm][1]}" for nm in names if nm in o.scores))
         ws.cell(row=r, column=31, value=o.why_hold)
         ws.cell(row=r, column=32, value="")
+        ws.cell(row=r, column=33, value=o.timing_risk)
+        ws.cell(row=r, column=34, value=o.same_day_check)
+        ws.cell(row=r, column=35, value=o.lift_condition)
+        ws.cell(row=r, column=36, value=o.not_verified)
         for j in range(1, len(COLS) + 1):
             cell = ws.cell(row=r, column=j)
             if not (SCORE_COLS[0] <= j <= SCORE_COLS[-1]):
@@ -170,6 +175,107 @@ def write(opps: list[Opportunity], log: RunLog, path: str | Path, *, banner: str
     ws.add_data_validation(dv)
     dv.add(f"B{hdr_row + 1}:B{last + 50}")
     ws.auto_filter.ref = f"A{hdr_row}:{get_column_letter(len(COLS))}{last}"
+
+    # ---------------- Scores (one column per company, real formulas) and Summary (linked to Scores)
+    sco = wb.create_sheet("Scores")
+    labels = [("Naming need", None), ("Timing", None), ("Budget and scale", None), ("Decision-maker", None),
+              ("Credential fit", None), ("Conflict-free", None), ("Total /30", None), ("Pursue threshold", None),
+              ("Flag threshold", None), ("Meets pursue score?", None), ("Flag to leadership?", None), ("Run date", None),
+              ("Newest signal date", None), ("Days since newest signal", None), ("Freshness limit (days)", None),
+              ("Meets freshness?", None), ("Two different signal kinds? (Yes/No)", None),
+              ("Name still unannounced and no hold gate open? (Yes/No)", None), ("Call", None)]
+    sco.cell(row=1, column=1, value="Scores: one column per company. Blue = input you can change. Black = formula. Scores are edited on the Opportunities sheet and flow here.").font = Font(name=FONT, italic=True, size=9)
+    sco.cell(row=3, column=1, value="Company")
+    for i, (lab, _) in enumerate(labels):
+        c = sco.cell(row=4 + i, column=1, value=lab)
+        c.font = Font(name=FONT, bold=True, size=10)
+        c.border = BORDER
+    nrow = {lab: 4 + i for i, (lab, _) in enumerate(labels)}      # row number of each label
+    crit_letters = [get_column_letter(SCORE_COLS[0] + k) for k in range(6)]
+    for n, o in enumerate(opps):
+        col = 2 + n
+        L = get_column_letter(col)
+        orow = hdr_row + 1 + n
+        sco.cell(row=3, column=col, value=o.company)
+        for k, nm in enumerate(config.CRITERIA):
+            sco.cell(row=nrow[nm], column=col, value=f"=Opportunities!{crit_letters[k]}{orow}")
+        R = nrow
+        sco.cell(row=R["Total /30"], column=col, value=f"=SUM({L}{R['Naming need']}:{L}{R['Conflict-free']})")
+        sco.cell(row=R["Pursue threshold"], column=col, value=config.PURSUE_AT)
+        sco.cell(row=R["Flag threshold"], column=col, value=config.FLAG_LEADERSHIP_AT)
+        sco.cell(row=R["Meets pursue score?"], column=col, value=f'=IF({L}{R["Total /30"]}>={L}{R["Pursue threshold"]},"Yes","No")')
+        sco.cell(row=R["Flag to leadership?"], column=col, value=f'=IF({L}{R["Total /30"]}>={L}{R["Flag threshold"]},"Yes","No")')
+        sco.cell(row=R["Run date"], column=col, value=log.today)
+        newest = o.checks.get("_newest")
+        sco.cell(row=R["Newest signal date"], column=col, value=newest)
+        sco.cell(row=R["Days since newest signal"], column=col, value=f'=IF({L}{R["Newest signal date"]}="","not shown",{L}{R["Run date"]}-{L}{R["Newest signal date"]})')
+        sco.cell(row=R["Freshness limit (days)"], column=col, value=config.FRESH_DAYS)
+        sco.cell(row=R["Meets freshness?"], column=col, value=f'=IF({L}{R["Newest signal date"]}="","No",IF({L}{R["Days since newest signal"]}<={L}{R["Freshness limit (days)"]},"Yes","No"))')
+        kinds_ok = o.checks.get("Two signals (Playbook)", ("fail", ""))[0] == "pass"
+        gates_ok = (o.call.startswith("Pursue") and "name_decided" not in o.flags)
+        sco.cell(row=R["Two different signal kinds? (Yes/No)"], column=col, value="Yes" if kinds_ok else "No")
+        sco.cell(row=R["Name still unannounced and no hold gate open? (Yes/No)"], column=col, value="Yes" if gates_ok else "No")
+        sco.cell(row=R["Call"], column=col, value=(
+            f'=IF(AND({L}{R["Meets pursue score?"]}="Yes",{L}{R["Meets freshness?"]}="Yes",{L}{R["Two different signal kinds? (Yes/No)"]}="Yes",'
+            f'{L}{R["Name still unannounced and no hold gate open? (Yes/No)"]}="Yes"),"Pursue, after a same-day name check"'
+            f'&IF({L}{R["Flag to leadership?"]}="Yes"," + flag to leadership",""),"HOLD")'))
+        inputs = ("Pursue threshold", "Flag threshold", "Run date", "Newest signal date", "Freshness limit (days)",
+                  "Two different signal kinds? (Yes/No)", "Name still unannounced and no hold gate open? (Yes/No)")
+        for lab, rr in R.items():
+            cell = sco.cell(row=rr, column=col)
+            cell.font = Font(name=FONT, size=10, bold=(lab in ("Total /30", "Call")), color=("0000FF" if lab in inputs else "000000"))
+            cell.alignment = Alignment(wrap_text=True, vertical="top", horizontal="center")
+            cell.border = BORDER
+            if lab in ("Run date", "Newest signal date"):
+                cell.number_format = "yyyy-mm-dd"
+        sco.column_dimensions[L].width = 26
+    ncols = 1 + max(len(opps), 1)
+    _style_header(sco, 3, ncols)
+    sco.column_dimensions["A"].width = 50
+    sco.freeze_panes = "B4"
+    leg = nrow["Call"] + 2
+    for i, t in enumerate(["Legend: blue cells are inputs; black cells are formulas.",
+                           "Call rule: Pursue only if the score meets the threshold, the newest signal is within the freshness limit, there are two different signal kinds, and the name is unannounced with no hold gate open. Otherwise HOLD (see the Opportunities sheet for the exact condition that lifts it)."]):
+        c = sco.cell(row=leg + i, column=1, value=t)
+        c.font = Font(name=FONT, italic=True, size=9)
+
+    sm = wb.create_sheet("Summary")
+    shown = [(n, o) for n, o in enumerate(opps) if o.call.startswith("Pursue") or o.call.startswith("Hold") or o.call == "Find contact first"]
+    sm.cell(row=1, column=1, value=f"Summary: {log.domain_input}, run {log.today.isoformat()}").font = Font(name=FONT, bold=True, size=12)
+    hdr = ["Company", "Call", "Score /30", "Newest signal", "Days old", "Primary contact", "Backup contact",
+           "What needs a name", "Primary dates (proposed)", "Backup dates (proposed)"]
+    for j, h in enumerate(hdr, 1):
+        sm.cell(row=3, column=j, value=h)
+    _style_header(sm, 3, len(hdr))
+    for i, (n, o) in enumerate(shown):
+        r = 4 + i
+        L = get_column_letter(2 + n)
+        orow = hdr_row + 1 + n
+        start = max(schedule.next_day0(log.today + timedelta(days=1)), schedule.next_day0(o.earliest_outreach) if o.earliest_outreach else log.today)
+        seq = schedule.sequence(start)
+        bseq = schedule.sequence(schedule.backup_day0(start))
+        backup_txt = "; ".join(o.backup_roles[1:3]) if len(o.backup_roles) > 1 else "none named in sources: find on the company site"
+        vals = [f"=Scores!{L}{nrow['Call'] - 19 + 0}" if False else f"=Scores!{L}3", f"=Scores!{L}{nrow['Call']}", f"=Scores!{L}{nrow['Total /30']}",
+                f"=Scores!{L}{nrow['Newest signal date']}", f"=Scores!{L}{nrow['Days since newest signal']}",
+                f'=IF(Opportunities!M{orow}="","none named",Opportunities!M{orow}&", "&Opportunities!N{orow})',
+                backup_txt, f"=Opportunities!G{orow}",
+                " / ".join(schedule.fmt(d) for d in seq), " / ".join(schedule.fmt(d) for d in bseq)]
+        for j, v in enumerate(vals, 1):
+            c = sm.cell(row=r, column=j, value=v)
+            c.font = Font(name=FONT, size=10)
+            c.alignment = Alignment(wrap_text=True, vertical="top")
+            c.border = BORDER
+        sm.cell(row=r, column=4).number_format = "yyyy-mm-dd"
+        sm.row_dimensions[r].height = 48
+    nr = 4 + len(shown) + 1
+    pursue_n = sum(1 for _, o in shown if o.call.startswith("Pursue"))
+    sm.cell(row=nr, column=1, value=(
+        f"Requested: {log.requested if log.requested else 'not stated'}. Found: {pursue_n} pursue and {len(shown) - pursue_n} hold or find-contact. "
+        "The list was not padded with weak candidates. Dates are proposals: Day 0 is a Wed, Thu or Fri so Day 5 and Day 12 also fall on weekdays; "
+        "a backup starts only after the primary sequence ends.")).font = Font(name=FONT, italic=True, size=9)
+    for j, w in enumerate([30, 30, 10, 14, 10, 34, 34, 28, 52, 52], 1):
+        sm.column_dimensions[get_column_letter(j)].width = w
+    sm.freeze_panes = "A4"
 
     # ---------------- Evidence (one row per signal)
     ev = wb.create_sheet("Evidence")
@@ -223,15 +329,23 @@ def write(opps: list[Opportunity], log: RunLog, path: str | Path, *, banner: str
 
     # ---------------- Run log
     lg = wb.create_sheet("Run log")
-    rows = [("Run started", log.started.strftime("%Y-%m-%d %H:%M")), ("Domain typed", log.domain_input),
-            ("Domain profile", log.domain), ("Look-back (days)", ""), ]
-    rows = rows[:3]
+    npass = sum(1 for o in opps if o.call.startswith("Pursue"))
+    nhold = sum(1 for o in opps if o.call.startswith("Hold") or o.call == "Find contact first")
+    rows = [("Run date", log.today), ("Run started", log.started.strftime("%Y-%m-%d %H:%M")),
+            ("Domain typed", log.domain_input), ("Domain profile", log.domain),
+            ("Freshness cutoff", f"{(log.today - timedelta(days=log.days)).isoformat()} (run date minus {log.days} days, computed in code)"),
+            ("Requested", (str(log.requested) if log.requested else "not stated") + " (a target, not a promise)"),
+            ("Method", "Event-based searches (not name searches) on Google News, Bing News and GDELT; pages opened and the verbatim quote checked; "
+                       "same-name check by search; two signal kinds, freshness, person, new-leader wait and conflict gates; six-criterion score."),
+            ("Search plan", log.plan_topics or "offline data (no live searches)"),
+            ("Result", f"{npass} pursue, {nhold} hold or find-contact, {len(opps) - npass - nhold} research only, {len(log.screened)} screened out"),
+            ("", "")]
     for k, v in log.counts.items():
         rows.append((k.replace("_", " "), v))
     rows.append(("", ""))
     rows.append(("SOURCES", "status"))
-    for s in log.sources:
-        rows.append((s.name, f"{'OK' if s.ok else 'FAILED'}: {s.count} item(s). {s.note}"))
+    for sr in log.sources:
+        rows.append((sr.name, f"{'OK' if sr.ok else 'FAILED'}: {sr.count} item(s). {sr.note}"))
     rows.append(("", ""))
     for n in log.notes:
         rows.append(("Note", n))
@@ -239,27 +353,42 @@ def write(opps: list[Opportunity], log: RunLog, path: str | Path, *, banner: str
         lg.cell(row=i, column=1, value=k).font = Font(name=FONT, bold=True, size=10)
         c = lg.cell(row=i, column=2, value=v)
         c.font = Font(name=FONT, size=10)
-        c.alignment = Alignment(wrap_text=True, vertical="top")
+        c.alignment = Alignment(wrap_text=True, vertical="top", horizontal="left")
+    lg.cell(row=1, column=2).number_format = "yyyy-mm-dd"
     lg.column_dimensions["A"].width = 34
     lg.column_dimensions["B"].width = 110
-
-    # ---------------- screened out (leads that were looked at and set aside, with the reason)
-    if getattr(log, "screened", None):
-        sc = wb.create_sheet("Screened out")
-        for j, h in enumerate(["Company / event", "Why it is not an opportunity (yet)", "Source"], 1):
-            sc.cell(row=1, column=j, value=h)
-        _style_header(sc, 1, 3)
-        for r, row in enumerate(log.screened, 2):
-            for j, v in enumerate(row, 1):
-                c = sc.cell(row=r, column=j, value=v)
+    if log.searches:
+        sl = wb.create_sheet("Searches run")
+        for j, h in enumerate(["Source", "Angle", "Query", "Items found", "Status"], 1):
+            sl.cell(row=1, column=j, value=h)
+        _style_header(sl, 1, 5)
+        for r, sr in enumerate(log.searches, 2):
+            for j, v in enumerate([sr.source, sr.angle, sr.query, sr.found, "OK" if sr.ok else f"FAILED {sr.note}"], 1):
+                c = sl.cell(row=r, column=j, value=v)
                 c.font = Font(name=FONT, size=10)
                 c.alignment = Alignment(wrap_text=True, vertical="top")
-                c.border = BORDER
-            sc.row_dimensions[r].height = 48
-        sc.column_dimensions["A"].width = 36
-        sc.column_dimensions["B"].width = 95
-        sc.column_dimensions["C"].width = 60
-        sc.freeze_panes = "A2"
+        for j, w in enumerate([14, 30, 80, 12, 30], 1):
+            sl.column_dimensions[get_column_letter(j)].width = w
+        sl.freeze_panes = "A2"
+
+    # ---------------- screened out (every candidate that was set aside, with the reason)
+    sc = wb.create_sheet("Screened out")
+    for j, h in enumerate(["Company", "Newest news date", "Days old", "Reason", "Source"], 1):
+        sc.cell(row=1, column=j, value=h)
+    _style_header(sc, 1, 5)
+    for r, sg in enumerate(log.screened, 2):
+        vals = [sg.company, sg.newest, None, sg.reason, sg.url]
+        for j, v in enumerate(vals, 1):
+            c = sc.cell(row=r, column=j, value=v)
+            c.font = Font(name=FONT, size=10, color=("0000FF" if j == 2 else "000000"))
+            c.alignment = Alignment(wrap_text=True, vertical="top")
+            c.border = BORDER
+        sc.cell(row=r, column=2).number_format = "yyyy-mm-dd"
+        sc.cell(row=r, column=3, value=f'=IF(B{r}="","date not shown",\'Run log\'!$B$1-B{r})')
+        sc.row_dimensions[r].height = 48
+    for j, w in enumerate([30, 16, 12, 90, 60], 1):
+        sc.column_dimensions[get_column_letter(j)].width = w
+    sc.freeze_panes = "A2"
 
     # ---------------- hidden data for stage 2
     dt = wb.create_sheet("_data")
@@ -271,10 +400,11 @@ def write(opps: list[Opportunity], log: RunLog, path: str | Path, *, banner: str
         dt.cell(row=r, column=2, value=js)
     dt.cell(row=1, column=4, value="meta")
     dt.cell(row=1, column=5, value=json.dumps({"domain": log.domain_input, "today": log.today.isoformat(),
-                                                "synthetic": any(o.synthetic for o in opps)}))
+                                                "synthetic": any(o.synthetic for o in opps), "requested": log.requested}))
     dt.sheet_state = "hidden"
 
-    wb.move_sheet("Opportunities", offset=-0)
+    want = ["Read Me", "Summary", "Scores", "Evidence", "Opportunities", "Screened out", "Run log", "Checks", "Searches run", "_data"]
+    wb._sheets = [wb[n] for n in want if n in wb.sheetnames] + [w for w in wb._sheets if w.title not in want]
     wb.active = wb.sheetnames.index("Opportunities")
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)

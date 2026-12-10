@@ -1,0 +1,28 @@
+# Companies already sent to the team, so a new run skips them (Opportunities_Scraping_on_Web, section 14).
+# One line per company:  Name ; other spellings  |  industry  |  date covered  |  note
+# A company is skipped when its name matches a line here OR a row in output/master_log.csv, unless you run
+# with --include-covered. The tool appends every company it reports to output/master_log.csv after each run.
+Amplifon ; GN Hearing | Medical devices | 2026-12-09 | Round 3
+STERIS ; Xodus Medical | Medical devices | 2026-12-09 | Round 3
+HuFriedyGroup ; Mectron | Medical devices | 2026-12-09 | Round 3
+Stryker ; CMR Surgical | Medical devices | 2026-12-09 | Round 3
+Oxoid ; Remel ; Astorg | Medical devices | 2026-12-09 | Round 3
+MRPC ; PDC ; Injectech ; Vance Street Capital | Medical devices | 2026-12-09 | Round 3
+Remedy ; Nanopath | Medical devices | 2026-12-07 |
+KONE ; TKE | Industrial and travel | 2026-11-30 | Nov
+Schneider Electric ; PTC | Industrial and travel | 2026-11-30 | Nov
+WorldHotels | Industrial and travel | 2026-11-30 | Nov
+Magnifica Air | Industrial and travel | 2026-11-30 | Nov
+FORVIA ; ENTEOR | Automobile | 2026-12-08 | FORVIA Interiors / Apollo, now ENTEOR
+Leapmotor | Automobile | 2026-12-08 | second brand
+Dana ; Eaton Mobility | Automobile | 2026-12-08 |
+Renault Group | Automobile | 2026-12-08 | brands
+Tata Motors ; Iveco | Automobile | 2026-12-08 |
+Forthing | Automobile | 2026-12-08 | Taikon 5
+Bosch Mobility | Automobile | 2026-12-08 |
+Marelli | Automobile | 2026-12-08 |
+Stellantis ; FIAT ; Abarth ; Lancia | Automobile | 2026-12-08 |
+Xpeng | Automobile | 2026-12-08 | South Korea
+Mahindra | Automobile | 2026-12-09 | NU_IQ SUV (pursue)
+Maserati | Automobile | 2026-12-09 | two new models (hold until after Maserati Day, 10 Dec)
+Volkswagen ; JSW | Automobile | 2026-12-09 | India JV (hold)

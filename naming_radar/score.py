@@ -4,7 +4,7 @@ any score in the Excel (the total recalculates)."""
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, timedelta
 
 from . import config
 from .model import Opportunity
@@ -159,6 +159,9 @@ def decide(opp: Opportunity, today: date) -> Opportunity:
     elif ck.get("Freshness", ("pass", ""))[0] == "fail":
         call = "Research only"
         reasons.append("signals are stale")
+    elif _age(opp, today) is not None and _age(opp, today) > config.FRESH_DAYS:
+        call = "Hold: stale"
+        reasons.append(f"newest signal is {_age(opp, today)} days old (limit {config.FRESH_DAYS})")
     elif opp.total < config.PURSUE_AT:
         call = "Hold: below 20"
         reasons.append(f"score {opp.total}/30 is below the pursue threshold")
@@ -173,4 +176,70 @@ def decide(opp: Opportunity, today: date) -> Opportunity:
         reasons.append("conflict check still pending")
     opp.call = call
     opp.why_hold = "; ".join(reasons)
+    return opp
+
+
+def _age(opp: Opportunity, today: date) -> int | None:
+    newest = opp.checks.get("_newest")
+    return (today - newest).days if newest else None
+
+
+EVENT_WORDS = re.compile(r"\b(?:investor day|capital markets day|analyst day|launch event|reveal|unveil(?:ing)?|"
+                         r"auto show|motor show|keynote|press conference|annual meeting|earnings call)\b", re.I)
+MOMENT_RISK = {
+    "forced_rename": "A replacement name can be chosen within days of a dispute becoming public.",
+    "spin_off": "The new company name is often revealed at a filing, a capital markets day or the day the separation closes.",
+    "merger_acquisition": "The combined name is often revealed when the deal closes or at an integration or investor day.",
+    "drug_approval": "A brand name may be submitted to regulators well before approval; check the company's news page.",
+    "new_product_launch": "The product name may be revealed at a launch event, trade show or press release.",
+    "line_extension": "The new line's name may appear with the next product announcement.",
+    "new_company": "A new company usually names itself within weeks, often at its public launch.",
+    "rebrand": "The new identity may launch on a date set by the company; check its news page.",
+    "market_entry": "A local name or launch brand may be announced with the market-entry press release.",
+    "portfolio_cleanup": "The remaining brand names may be announced with the next portfolio update.",
+}
+
+
+def annotate(opp: Opportunity, today: date) -> Opportunity:
+    """Fill the fields a reviewer needs next to the score: timing risk, the exact same-day check, the condition
+    that lifts a hold, and what could not be verified (scraping guide, steps 5, 7 and 10)."""
+    co = opp.company.split("+")[0].split("/")[0].strip()
+    risk = MOMENT_RISK.get(opp.primary_moment, "The name could be announced at any time.")
+    for sg in opp.signals:
+        m = EVENT_WORDS.search(sg.quote)
+        if m:
+            risk += f" The source mentions “{m.group(0)}”: if that event is imminent, HOLD until after it and re-check."
+            break
+    opp.timing_risk = risk
+    opp.same_day_check = (f"On each send day search “{co} new name” and “{co} rebrand”, read the company's own news page, and confirm "
+                          f"the status has not changed (for example a deal that was pending has now closed). If the name is out, drop {co} and tell the user.")
+    nv = []
+    if opp.company_conf != "high":
+        nv.append("company name guessed from a headline: confirm on the company site")
+    if not any(sg.published for sg in opp.signals):
+        nv.append("date not shown for any signal")
+    elif any(not sg.published for sg in opp.signals):
+        nv.append("one signal has no date shown: not used for the freshness test")
+    if any(sg.text_level != "full" for sg in opp.signals):
+        nv.append("at least one quote comes from a headline, summary or excerpt, not the full page")
+    c = opp.contact
+    if c.kind == "named_in_source" and c.name:
+        nv.append(f"title of {c.name} comes from the source it was found in: confirm on the company site")
+    else:
+        nv.append("no decision-maker named in the sources")
+    nv.append("Email and LinkedIn: not looked up. Confirm on the company site.")
+    if opp.checks.get("Conflict check", ("", ""))[0] == "check":
+        nv.append("conflict check pending (Kim)")
+    opp.not_verified = "; ".join(nv)
+    cond = {
+        "Hold: conflict": "Kim confirms in writing that no current client conflicts.",
+        "Hold: ask Kim first": "Kim approves any contact. Never mention the dispute.",
+        "Hold: wait": (f"Wait until {opp.earliest_outreach.isoformat()} (4 to 6 weeks after the new-leader appointment), or use another named contact."
+                       if opp.earliest_outreach else "Wait 4 to 6 weeks after the new-leader appointment, or use another named contact."),
+        "Hold: stale": f"A new signal dated {config.FRESH_DAYS} days or less before the send day (after {(today - timedelta(days=config.FRESH_DAYS)).isoformat()}); otherwise drop.",
+        "Hold: below 20": "The score reaches 20 after review (for example a named decision-maker or a closer credential).",
+        "Research only": f"A second, different kind of signal (deal plus leadership change, for example) dated within {config.FRESH_DAYS} days.",
+        "Find contact first": "A named decision-maker from the company's own public pages (do not look up email or LinkedIn).",
+    }.get(opp.call, "")
+    opp.lift_condition = cond
     return opp

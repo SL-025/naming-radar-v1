@@ -16,6 +16,7 @@ BANNED_WORDS = [
     "hope this finds you well", "exciting", "innovative", "journey", "delve", "leverage", "unlock", "elevate",
     "transformative", "cutting-edge", "rapidly evolving", "full potential", "world-class", "game-changing",
     "revolutionary", "synergy", "act now", "unique opportunity", "guarantee",
+    "pivotal", "white paper", "dispute", "use it or lose it",       # outreach rules, section 5 and the EOY no-pressure rule
 ]
 
 FIRST_PERSON_BILL = re.compile(r"\bI\s+(?:named|created|coined|invented|built|designed|developed|came up with)\b", re.I)
@@ -43,14 +44,42 @@ def words(text: str) -> int:
     return len(re.findall(r"\S+", text or ""))
 
 
-def lint(body: str, *, subject: str = "", day: int = 0) -> list[tuple[str, str]]:
+def banned_in(text: str) -> list[str]:
+    low = (text or "").lower()
+    return [w for w in BANNED_WORDS if re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", low)] + (["dash"] if re.search("[—–]", text or "") else [])
+
+
+SIGNOFF = re.compile(r"\n\s*(?:With kind regards|Best regards|Kind regards|Regards),?\s*\n.*$", re.S)
+
+
+def body_words(text: str) -> int:
+    """Words in the body only: the 'Dear ...,' line and the sign-off are not counted (outreach rules, section 2)."""
+    t = re.sub(r"^\s*(?:Dear|Hi|Hello)\b[^\n]*\n+", "", text or "")
+    t = SIGNOFF.sub("", "\n" + t)
+    return words(t)
+
+
+def lint(body: str, *, subject: str = "", day: int = 0, eoy: bool = False) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     low = body.lower()
-    n = words(body)
-    if day == 0 and n > MAX_WORDS:
-        out.append(("fix", f"{n} words. The decks say under {MAX_WORDS}. If you need more, it is a follow-up."))
-    elif n > MAX_WORDS:
-        out.append(("check", f"{n} words. Follow-ups should be short too."))
+    n = body_words(body)
+    if not eoy and n > MAX_WORDS:
+        out.append(("fix", f"{n} words (body only). The rules say under {MAX_WORDS}. If you need more, it is a follow-up."))
+    if not body.lstrip().startswith("Dear "):
+        out.append(("fix", "Salutation must be 'Dear <First name>,'."))
+    if not body.rstrip().endswith("With kind regards,\nBrand Acumen"):
+        out.append(("fix", "Sign-off must be 'With kind regards,' then 'Brand Acumen'."))
+    if day == 12:
+        if not subject.startswith("Re: "):
+            out.append(("fix", "The Day 12 subject starts with 'Re: '."))
+        if "just reply “no”" not in body:
+            out.append(("fix", "Day 12 needs the easy 'no' line as the last line."))
+        if "This is my last note for now." not in body:
+            out.append(("check", "Day 12 starts: 'This is my last note for now. One thing I noticed: ...'"))
+    elif subject.startswith("Re: "):
+        out.append(("fix", "'Re: ' belongs only on email 3 (Day 12)."))
+    if day == 5 and "A second short" not in body:
+        out.append(("check", "Day 5 starts 'A second short story, in case it is more useful.'"))
     for w in BANNED_WORDS:
         if re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", low):
             out.append(("fix", f"Cut '{w}'. The decks say plain words, no flattery, no brochure language."))

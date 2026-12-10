@@ -13,7 +13,7 @@ import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 
 from .. import http
 from . import Article, SourceReport
@@ -31,6 +31,17 @@ def tier_for(url: str, publisher: str = "") -> str:
     if any(h == p or h.endswith("." + p) for p in WIRE_HOSTS) or h.startswith(("ir.", "investor", "investors.", "news.", "newsroom.", "press.")):
         return "wire"
     return "news"
+
+
+def unwrap_link(link: str) -> str:
+    """Bing News links are redirects that carry the real article address in a `url=` parameter. Returning the real
+    address means the page can be opened and the quote checked against the full text (Google News links cannot)."""
+    u = urlparse(link)
+    if (u.hostname or "").endswith("bing.com") and "apiclick" in u.path:
+        real = parse_qs(u.query).get("url", [""])[0]
+        if real.startswith("http"):
+            return real
+    return link
 
 
 def _utc_naive(dt: datetime | None) -> datetime | None:
@@ -68,6 +79,7 @@ def parse_rss(xml_text: str, *, source: str, query: str = "") -> list[Article]:
         if not link:
             le = it.find(f"{ns_atom}link")
             link = le.get("href", "") if le is not None else ""
+        link = unwrap_link(link)
         desc = _strip_html(t("description") or t(f"{ns_atom}summary") or t(f"{ns_atom}content"))
         pub_raw = t("pubDate") or t(f"{ns_atom}updated") or t(f"{ns_atom}published")
         pub = None
@@ -83,6 +95,11 @@ def parse_rss(xml_text: str, *, source: str, query: str = "") -> list[Article]:
         se = it.find("source")
         if se is not None and se.text:
             publisher = se.text.strip()
+        else:  # Bing: <News:Source>Publisher</News:Source>
+            for child in it:
+                if child.tag.endswith("}Source") and child.text:
+                    publisher = unquote(child.text.strip())
+                    break
         # Google News titles end with " - Publisher"
         if not publisher and " - " in title:
             publisher = title.rsplit(" - ", 1)[1].strip()
@@ -117,6 +134,28 @@ def google_news(queries: list[str], *, days: int = 14, lang: str = "en-US", coun
             errors.append(f"{type(e).__name__}: {str(e)[:80]}")
     return arts, SourceReport("google_news", ok=bool(arts) or not errors, count=len(arts),
                               note="; ".join(errors[:3]))
+
+
+def bing_news(queries: list[str], *, days: int = 60, limit_per_query: int = 30) -> tuple[list[Article], SourceReport]:
+    """Bing News RSS (no key). Links are unwrapped to the real article address. Bing's feed has no reliable age
+    filter, so items older than `days` are dropped here."""
+    from datetime import timedelta
+    arts: list[Article] = []
+    errors = []
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
+    for q in queries:
+        # sortbydate gives newest first (about 4x more, and fresher, items than the default relevance order)
+        url = f"https://www.bing.com/news/search?q={quote_plus(q)}&format=rss&setlang=en-US&qft=sortbydate%3d%221%22"
+        try:
+            r = http.get(url)
+            if r.status_code != 200:
+                errors.append(f"HTTP {r.status_code} for '{q[:30]}'")
+                continue
+            got = parse_rss(r.text, source="bing_news", query=q)
+            arts.extend([a for a in got if not a.published or a.published >= cutoff][:limit_per_query])
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{type(e).__name__}: {str(e)[:80]}")
+    return arts, SourceReport("bing_news", ok=bool(arts) or not errors, count=len(arts), note="; ".join(errors[:3]))
 
 
 def parse_gdelt(payload: dict, *, query: str = "") -> list[Article]:

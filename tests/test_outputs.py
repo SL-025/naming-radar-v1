@@ -40,7 +40,7 @@ def ids_for(p, company_part):
 
 def test_excel_has_required_columns_and_controls(xlsx):
     wb = load_workbook(xlsx)
-    assert wb.sheetnames[:2] == ["Read Me", "Opportunities"] and "Evidence" in wb.sheetnames and "_data" in wb.sheetnames
+    assert wb.sheetnames[:7] == ["Read Me", "Summary", "Scores", "Evidence", "Opportunities", "Screened out", "Run log"] and "_data" in wb.sheetnames
     assert wb["_data"].sheet_state == "hidden"
     ws = wb["Opportunities"]
     hdr = [str(ws.cell(row=4, column=c).value) for c in range(1, 33)]
@@ -74,12 +74,12 @@ def test_human_edits_flow_into_drafts_and_bad_email_is_dropped(xlsx, tmp_path):
     a = ap[0]
     assert a.opp.contact.name == "Alex Rivera" and a.opp.contact.email == ""
     assert any("personal mailbox" in w for w in a.warnings)
-    out = drafts.write(ap, tmp_path / "d.docx", sender="Test Sender", start=TODAY, domain="pharma", synthetic=True)
+    out = drafts.write(ap, tmp_path / "d.docx", sender="Test Sender", start=TODAY, domain="pharma", synthetic=True, live=False, today=TODAY)
     d = Document(out)
     boxes = email_boxes(d)
-    assert all("Hi Alex," in b for b in boxes) and not any("gmail.com" in b for b in boxes)
-    contact_tbl = next(t for t in d.tables if t.rows[0].cells[0].text == "#" and "Business email" in [c.text for c in t.rows[0].cells])
-    assert "gmail.com" not in "\n".join(c.text for r in contact_tbl.rows for c in r.cells)
+    primary = boxes[:3]
+    assert all("Dear Alex," in b for b in primary) and all("Dear [NAME TO CONFIRM]," in b for b in boxes[3:])
+    assert not any("gmail.com" in b for b in boxes)       # the rejected personal address never reaches an email
 
 
 def test_score_edit_updates_total_and_rejects_bad_values(xlsx):
@@ -97,26 +97,31 @@ def docx_all(xlsx, tmp_path):
     ws = load_workbook(xlsx)["Opportunities"]
     approve(xlsx, [ws.cell(row=r, column=1).value for r in range(5, ws.max_row + 1) if ws.cell(row=r, column=1).value])
     ap, meta, _ = approvals.read_approved(xlsx)
-    out = drafts.write(ap, tmp_path / "all.docx", sender="Test Sender", start=TODAY, domain="pharma", synthetic=True)
+    out = drafts.write(ap, tmp_path / "all.docx", sender="Test Sender", start=TODAY, domain="pharma", synthetic=True, live=False, today=TODAY)
     return Document(out), ap
 
 
-def test_word_layout_tables_on_top_emails_below(docx_all):
+def test_word_layout_follows_the_outreach_rules(docx_all):
     doc, ap = docx_all
-    body = [c.tag.split("}")[1] for c in doc.element.body]
-    assert body.index("tbl") < next(i for i, c in enumerate(doc.element.body) if c.tag.endswith("}p") and "Email 1" in "".join(c.itertext()))
-    assert [p.text for p in doc.paragraphs if p.text.startswith("At a glance")]
+    heads = [p.text for p in doc.paragraphs]
+    order = ["The result in short", "At a glance", "What I checked", "Primary emails", "Backup emails", "Not recommended, and why", "Before you send"]
+    pos = [heads.index(h) for h in order]
+    assert pos == sorted(pos)
     first_table = doc.tables[0]
-    assert [c.text for c in first_table.rows[0].cells][:3] == ["#", "Company", "Naming moment"]
+    assert [c.text for c in first_table.rows[0].cells] == ["#", "Company", "Verdict", "Score /30", "Why", "Day 0"]
     assert len(first_table.rows) == len(ap) + 1
-    assert "SYNTHETIC TEST DATA" in doc.paragraphs[2].text
+    assert "SYNTHETIC TEST DATA" in doc.paragraphs[2].text and "No email addresses or LinkedIn profiles were looked up" in doc.paragraphs[1].text
+    assert any(h.startswith("Email 1, Day 0 (") for h in heads) and any("words, excluding salutation and sign-off." in h for h in heads)
+    assert any(h.startswith("Why it differs:") for h in heads) and any(h.startswith("Send: only if the primary has not replied") for h in heads)
+    assert any("Not verified:" in p.text for p in doc.paragraphs)
 
 
 def test_three_emails_per_company_with_cadence(docx_all):
     doc, ap = docx_all
-    heads = [p.text for p in doc.paragraphs if p.text.startswith("Email ")]
-    assert len(heads) == 3 * len(ap)
+    heads = [p.text for p in doc.paragraphs if p.text.startswith("Email ") or p.text.startswith("Backup email ")]
+    assert len(heads) == 6 * len(ap)
     assert any("Day 0" in h for h in heads) and any("Day 5" in h for h in heads) and any("Day 12" in h for h in heads)
+    assert all(re.search(r"\((Wed|Thu|Fri) \d\d \w{3} 20\d\d\)", h) for h in heads if "Day 0" in h)     # Day 0 only on Wed, Thu or Fri
 
 
 def email_boxes(doc):
@@ -124,17 +129,19 @@ def email_boxes(doc):
 
 
 def test_email_rules(docx_all):
-    doc, _ = docx_all
+    doc, ap = docx_all
     boxes = email_boxes(doc)
-    assert len(boxes) == 24
-    banned = ["naming problem", "bad name", "your name is", "guarantee", "unique opportunity", "act now", "lawsuit", "sued", "trademark dispute", "—", "white paper", "per the deck", "source document", "evidence level", "playbook", "(also"]
+    assert len(boxes) == 6 * len(ap)
+    banned = ["naming problem", "bad name", "your name is", "guarantee", "unique opportunity", "act now", "lawsuit", "sued", "trademark dispute",
+              "—", "–", "white paper", "per the deck", "source document", "evidence level", "playbook", "(also", "pivotal", "dispute"]
     for b in boxes:
         low = b.lower()
         assert not any(x in low for x in banned), b[:200]
         assert "@" not in b          # never an invented address inside an email body
-    for i in range(0, 24, 3):
+        assert b.rstrip().endswith("With kind regards,\nBrand Acumen") and "\nDear " in b
+    for i in range(0, len(boxes), 3):
         d0, d5, d12 = boxes[i:i + 3]
-        assert d5 != d0 and d12 != d0 and d5.split("\n")[0].startswith("Subject: Re:")
+        assert d5 != d0 and d12 != d0 and d12.split("\n")[0].startswith("Subject: Re:") and not d5.split("\n")[0].startswith("Subject: Re:")
         assert "reply “no”" in d12 and "not follow up again" in d12.lower()       # easy way to decline
         assert "Brand Acumen" in d0 and "?" in d0                                  # one small, specific next step
     assert not any("Zentara" in b for b in boxes)      # the disputed name never appears in outreach
@@ -144,7 +151,7 @@ def test_past_example_present_only_when_similar(docx_all):
     doc, ap = docx_all
     boxes = email_boxes(doc)
     for i, a in enumerate(ap):
-        d0 = boxes[3 * i]
+        d0 = boxes[6 * i]
         sel = emails.choose(a.opp)
         if sel["lead"]:
             assert sel["lead"].display in d0                      # a deck story from the prospect's field
@@ -154,12 +161,29 @@ def test_past_example_present_only_when_similar(docx_all):
             assert "Our team created" not in d0 and "Our team named" not in d0
 
 
-def test_new_leader_row_shows_wait_in_schedule(docx_all):
+def test_new_leader_row_shows_wait_in_the_glance_table(docx_all):
     doc, _ = docx_all
-    sched = [t for t in doc.tables if len(t.rows[0].cells) > 2 and t.rows[0].cells[2].text.startswith("Email 1")][0]
-    row = next(r for r in sched.rows if "Brindle" in r.cells[1].text)
-    assert "Wait" in row.cells[5].text and "2026-12-23" in row.cells[5].text
-    assert "23 Dec 2026" in row.cells[2].text      # Day 0 moved to the end of the 4-week wait
+    row = next(r for r in doc.tables[0].rows if "Brindle" in r.cells[1].text)
+    assert "Wed 23 Dec 2026" in row.cells[5].text              # Day 0 moved to the end of the 4-week wait, on a Wednesday
+    assert "Hold: wait" in row.cells[2].text
+    block = "\n".join(c.text for t in doc.tables for r in t.rows for c in r.cells)
+    assert "wait until 2026-12-23" in block
+
+
+def test_not_recommended_lists_unapproved_rows(xlsx):
+    approve(xlsx, ids_for(xlsx, "Veltrax"))
+    rows = approvals.read_not_recommended(xlsx, TODAY)
+    assert any("Halcyon" in c for c, _, _ in rows) and not any("Veltrax" in c for c, _, _ in rows)
+    assert all("days old" in n or n == "date not shown" for _, n, _ in rows)
+
+
+def test_csv_for_mail_merge_has_no_looked_up_addresses(xlsx, tmp_path):
+    approve(xlsx, ids_for(xlsx, "Veltrax"))
+    ap, _, _ = approvals.read_approved(xlsx)
+    drafts.write(ap, tmp_path / "d.docx", sender="", start=TODAY, domain="pharma", live=False, today=TODAY, csv_path=tmp_path / "d.csv")
+    rows = (tmp_path / "d.csv").read_text(encoding="utf-8-sig").splitlines()
+    assert rows[0].startswith("company,sequence,day,send_date") and len(rows) > 6
+    assert "@" not in "\n".join(rows[1:])
 
 
 def test_inserting_a_column_does_not_break_stage_2(xlsx):
@@ -172,3 +196,49 @@ def test_inserting_a_column_does_not_break_stage_2(xlsx):
     ap, _, _ = approvals.read_approved(xlsx)
     assert [a.opp.company for a in ap] == ["Veltrax Therapeutics"] and ap[0].opp.contact.name == "Dana Whitfield"
     assert ap[0].opp.total == 27 and not any("not a whole number" in w for w in ap[0].warnings)
+
+
+def _add_eoy_column(p, values, header="EOY"):
+    wb = load_workbook(p)
+    ws = wb["Opportunities"]
+    col = ws.max_column + 1
+    ws.cell(row=4, column=col, value=header)
+    for r in range(5, ws.max_row + 1):
+        oid = ws.cell(row=r, column=1).value
+        if oid in values:
+            ws.cell(row=r, column=col, value=values[oid])
+    wb.save(p)
+
+
+def test_eoy_is_off_unless_the_reviewer_adds_an_eoy_column(xlsx, tmp_path):
+    assert "eoy" not in " | ".join(str(c.value).lower() for c in load_workbook(xlsx)["Opportunities"][4])   # never added by the tool
+    v, p_ = ids_for(xlsx, "Veltrax")[0], ids_for(xlsx, "Pelagic")[0]
+    approve(xlsx, [v, p_])
+    ap, _, _ = approvals.read_approved(xlsx)
+    assert not any(a.eoy for a in ap)
+    out = drafts.write(ap, tmp_path / "n.docx", sender="T", start=TODAY, domain="pharma", synthetic=True, live=False, today=TODAY)
+    text = "\n".join(p.text for p in Document(out).paragraphs)
+    assert "End of Year" not in text and "120-word limit does not apply" not in text
+
+
+def test_eoy_column_marks_only_the_rows_with_yes(xlsx, tmp_path):
+    v, p_ = ids_for(xlsx, "Veltrax")[0], ids_for(xlsx, "Pelagic")[0]
+    approve(xlsx, [v, p_])
+    _add_eoy_column(xlsx, {v: "Yes", p_: "maybe"})
+    ap, _, _ = approvals.read_approved(xlsx)
+    by = {a.opp.company.split()[0]: a for a in ap}
+    assert by["Veltrax"].eoy is True and by["Pelagic"].eoy is False
+    assert any("EOY value 'maybe'" in w for w in by["Pelagic"].warnings)
+    out = drafts.write(ap, tmp_path / "e.docx", sender="T", start=TODAY, domain="pharma", synthetic=True, live=False, today=TODAY)
+    d = Document(out)
+    counts = [t.text for t in d.paragraphs if "120-word limit does not apply" in t.text]
+    assert len(counts) == 6                      # 3 primary + 3 backup emails, for Veltrax only
+    assert any("EOY = Yes" in c.text for t in d.tables for r in t.rows for c in r.cells)
+
+
+def test_eoy_column_alone_does_not_approve_or_change_other_rows(xlsx):
+    v = ids_for(xlsx, "Veltrax")[0]
+    approve(xlsx, [v])
+    _add_eoy_column(xlsx, {ids_for(xlsx, "Pelagic")[0]: "Yes"})      # EOY=Yes on a row that is not approved
+    ap, _, _ = approvals.read_approved(xlsx)
+    assert [a.opp.company for a in ap] == ["Veltrax Therapeutics"] and ap[0].eoy is False

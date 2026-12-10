@@ -19,6 +19,8 @@ USER_AGENT = os.environ.get(
 # ---------------------------------------------------------------------------
 # Playbook rules (Oct 6, 2026 version)
 # ---------------------------------------------------------------------------
+FRESH_DAYS = 60         # newest signal must be this many days old or less; older goes on hold (scraping guide, step 5)
+SCREEN_NAME_CHOSEN = True  # a company whose new name is already announced is screened out (scraping guide, step 4)
 PURSUE_AT = 20          # pursue scores of 20 or more out of 30
 FLAG_LEADERSHIP_AT = 25  # flag 25 or more to leadership
 NEW_LEADER_WAIT_WEEKS = (4, 6)  # new leaders: wait 4-6 weeks
@@ -343,6 +345,32 @@ DOMAINS = {
         "industry": "Automobile",
         "example_industries": ["Automotive", "Automotive (electric)"],
     },
+    "hospitality": {
+        "aliases": ["hotel", "hotels", "travel", "leisure", "airline", "airlines", "resort", "resorts"],
+        "queries": [
+            'hotel group OR airline "new brand" OR rebrand OR "unified brand"',
+            'hospitality OR travel merger OR "loyalty program" combine brands',
+            'resort OR "theme park" OR cruise "new brand" OR "to be named"',
+        ],
+        "keywords": ["hotel", "resort", "airline", "travel", "cruise", "loyalty", "hospitality", "park"],
+        "use_clinicaltrials": False,
+        "use_sec": True,
+        "industry": "Hospitality, travel and leisure",
+        "example_industries": ["Entertainment", "Hospitality", "Travel"],
+    },
+    "industrial": {
+        "aliases": ["chemicals", "chemical", "equipment", "manufacturing", "materials", "industrial equipment"],
+        "queries": [
+            'industrial OR chemicals "spin-off" OR "separation" "new name"',
+            'manufacturer merger "new corporate name" OR "combined company"',
+            'building products OR materials OR equipment "new brand" OR rebrand',
+        ],
+        "keywords": ["industrial", "chemical", "manufactur", "equipment", "materials", "plant", "machinery"],
+        "use_clinicaltrials": False,
+        "use_sec": True,
+        "industry": "Industrial equipment and chemicals",
+        "example_industries": ["Industrial equipment", "Chemicals"],
+    },
     "generic": {
         "aliases": [],
         "queries": [],
@@ -360,6 +388,9 @@ def resolve_domain(name: str) -> tuple[str, dict]:
     key = re.sub(r"\s+", " ", (name or "").strip().lower())
     if key in DOMAINS:
         return key, DOMAINS[key]
+    for k, prof in DOMAINS.items():       # exact alias first: "hospitality" must not match the medical alias "hospital"
+        if key in prof["aliases"]:
+            return k, prof
     for k, prof in DOMAINS.items():
         if key in prof["aliases"] or any(a in key for a in prof["aliases"]) or k in key:
             return k, prof

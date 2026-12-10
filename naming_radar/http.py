@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import time
 import urllib.robotparser
 from pathlib import Path
@@ -62,13 +63,19 @@ def _delay_for(host: str) -> float:
     return MIN_DELAY["default"]
 
 
+_lock = threading.Lock()
+
+
 def _wait(host: str) -> None:
+    """Reserve the next free slot for this host. Safe to call from several threads: each caller gets its own
+    slot at least `gap` seconds after the previous one, so parallel searches never hit one site faster than allowed."""
     gap = _delay_for(host)
-    last = _last_hit.get(host, 0.0)
-    now = time.monotonic()
-    if now - last < gap:
-        time.sleep(gap - (now - last))
-    _last_hit[host] = time.monotonic()
+    with _lock:
+        now = time.monotonic()
+        slot = max(now, _last_hit.get(host, 0.0) + gap)
+        _last_hit[host] = slot
+    if slot > now:
+        time.sleep(slot - now)
 
 
 def robots_allows(url: str) -> bool:
