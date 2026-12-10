@@ -3,8 +3,9 @@ title: Brand Acumen Naming Radar
 emoji: 📡
 colorFrom: blue
 colorTo: indigo
-sdk: docker
-app_port: 7860
+sdk: gradio
+python_version: "3.12"
+app_file: app.py
 pinned: false
 ---
 
@@ -214,20 +215,21 @@ the Playbook rules above; they do not replace them.
   whether Brand Acumen may say "our team named" for names created earlier in Bill's career.
 
 
-## Hosting on Hugging Face Spaces (free, Docker)
+## Hosting on Hugging Face Spaces (free, Gradio SDK)
 
-The block at the very top of this file is what Hugging Face reads (`sdk: docker`, `app_port: 7860`); GitHub shows it as a small table.
+Hugging Face's free plan offers the Gradio SDK; the Docker SDK is paid. This repo works with Gradio: `app.py` starts the same Flask
+page on port 7860, and the block at the very top of this file is what Hugging Face reads (GitHub shows it as a small table).
 
-1. Create a free account, then **New Space**: pick **Docker** as the SDK (blank template), public or private.
-2. Push this repository to the Space (Hugging Face gives you the address and asks for an access token as the password):
-   `git remote add space https://huggingface.co/spaces/<your-user>/<space-name>` then `git push space version-2:main`.
-3. Hugging Face builds the `Dockerfile` itself; the first build takes a few minutes. You do **not** connect your own Docker to it.
-   Anyone with the Space link can use it. Nothing is stored: each person downloads their own Excel or Word file, and the server
-   deletes it after an hour.
-4. Optional, under **Settings, Variables and secrets**: `GEMINI_API_KEY` (a secret, so the AI works for everyone with your free quota),
-   `NR_USER_AGENT` (a real contact), `NR_SEARCH_BUDGET` (seconds of searching, default 420).
-5. Test it on your own computer first, if you like: `docker build -t naming-radar .` then
-   `docker run -p 7860:7860 naming-radar` and open http://localhost:7860.
+1. Create a free account and an access token with **Write** permission (Settings, Access Tokens).
+2. **New Space**: SDK **Gradio**, template **Blank**, hardware **CPU basic (free)**, visibility **Private** (`data/` holds your client examples).
+3. Push this repository to the Space. The Space starts with its own first commit, so the first push is forced:
+   `git lfs install`, `git checkout --orphan hf-space`, `git lfs track "*.xlsx" "*.docx"`, `git add .gitattributes`, `git add -A`,
+   `git commit -m "Naming Radar"`, `git remote add space https://huggingface.co/spaces/<user>/<space>`,
+   `git push space hf-space:main --force` (username: your Hugging Face name, password: the token).
+4. Watch **Logs** until it says Running, then open the **App** tab.
+5. Optional, **Settings, Variables and secrets**: `NR_USER_AGENT` (a Variable with a work contact), `GEMINI_API_KEY` (a Secret),
+   `NR_SEARCH_BUDGET` (seconds, default 420). Restart the Space after adding them.
 
-On a server like this, runs happen in the background and the page shows progress ("Searching the news, 41 of 120"). On Vercel the run
-stays inside one request, so it keeps its shorter limits. Free Spaces go to sleep when idle and wake on the next visit.
+Runs happen in the background and the page shows progress ("Searching the news, 41 of 120"). On Vercel the run stays inside one request,
+so it keeps its shorter limits. Free Spaces go to sleep when idle. The `Dockerfile` is for any host that runs Docker for free
+(your own computer, Google Cloud Run, Render): `docker build -t naming-radar .` then `docker run -p 7860:7860 naming-radar`.
