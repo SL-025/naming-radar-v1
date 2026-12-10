@@ -180,12 +180,22 @@ def _email_set(doc, rows, label_prefix, eoy):
 def write(approved: list[Approved], path: str | Path, *, sender: str, start: date, domain: str,
           synthetic: bool = False, polish=None, client=None, live: bool = True, searcher=None,
           requested: int = 0, not_recommended: list[tuple] | None = None, today: date | None = None,
-          critique: bool = True, csv_path: str | Path | None = None) -> Path:
+          critique: bool = True, csv_path: str | Path | None = None, progress=None) -> Path:
     today = today or date.today()
     from concurrent.futures import ThreadPoolExecutor
+    done = {"n": 0}
+
+    def one(a):
+        pl = plan_company(a, sender=sender, start=start, today=today, client=client, live=live, searcher=searcher, critique=critique)
+        done["n"] += 1
+        if progress:
+            try:
+                progress("Researching and writing for each company", done["n"], len(approved))
+            except Exception:  # noqa: BLE001
+                pass
+        return pl
     with ThreadPoolExecutor(max_workers=min(4, max(1, len(approved)))) as ex:          # companies are researched in parallel
-        plans = list(ex.map(lambda a: plan_company(a, sender=sender, start=start, today=today, client=client, live=live,
-                                                   searcher=searcher, critique=critique), approved))
+        plans = list(ex.map(one, approved))
     doc = Document()
     sec = doc.sections[0]
     sec.left_margin = sec.right_margin = Inches(0.8)

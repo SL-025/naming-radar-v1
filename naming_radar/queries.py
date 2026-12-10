@@ -65,6 +65,9 @@ INDUSTRY_TERMS: dict[str, list[str]] = {
 class Query:
     angle: str
     text: str
+    region: str = "us"        # region id (regions.py): where this search aims
+    lang: str = "en"          # language of the words searched; anything but "en" produces unverified leads
+    channel: str = "news"     # news | trade press | business press (which kind of publisher was asked for)
 
 
 def _fill(phrase: str, today: date) -> str:
@@ -105,3 +108,67 @@ def topics(plan: list[Query]) -> str:
     for q in plan:
         angles[q.angle] = angles.get(q.angle, 0) + 1
     return f"{len(plan)} queries: " + "; ".join(f"{a} ({n})" for a, n in angles.items())
+
+
+EVENT_WORDS = '("new name" OR rebrand OR "joint venture" OR spin-off OR "completes acquisition" OR merger OR "new brand")'
+
+
+def _term(domain_key: str, domain_input: str, i: int = 0) -> str:
+    terms = INDUSTRY_TERMS.get(domain_key) or [f'"{domain_input.strip()}"']
+    return terms[i % len(terms)]
+
+
+def _join(phrase: str, term: str) -> str:
+    return f"{phrase} ({term})" if " OR " in term else f"{phrase} {term}"
+
+
+def build_scope(domain_key: str, domain_input: str, today: date, *, scope: str = "us", max_queries: int = 24,
+                profile_queries: list[str] | None = None, per_region: int = 4, per_language: int = 4) -> list[Query]:
+    """The plan for a search area. Order matters: a time budget may cut the run short, so the most valuable searches
+    come first and every region and language is reached before any one of them gets a second round.
+
+      us       the event plan only
+      english  + trade and business press by name + the same events with place words for each region (English pages,
+               which the fact checker can read)
+      world    + the events in seven local languages (unverified leads for a person to read)"""
+    from . import publishers, regions as rg
+    base = build(domain_key, domain_input, today, max_queries=max_queries, profile_queries=profile_queries)
+    if scope == "us":
+        return base
+    plan: list[Query] = list(base[:12])
+    seen = {q.text.lower() for q in plan}
+
+    def add(q: Query) -> None:
+        if q.text.lower() not in seen:
+            seen.add(q.text.lower())
+            plan.append(q)
+
+    # named publishers: trade press for the domain, then general business press with the domain words
+    for k, hosts in enumerate(publishers.chunks(publishers.TRADE.get(domain_key, []), 4)[:3]):
+        add(Query("trade press", f"{publishers.site_group(hosts)} {EVENT_WORDS}", "us", "en", "trade press"))
+    term = _term(domain_key, domain_input)
+    for hosts in publishers.chunks(publishers.BUSINESS, 5)[:4]:
+        add(Query("business press", _join(f"{publishers.site_group(hosts)} {EVENT_WORDS}", term), "us", "en", "business press"))
+
+    # place words: the same event ideas, aimed at each region
+    angles = [a for a in EVENT_PHRASES if a != "leadership"]
+    region_ids = [r for r in rg.SCOPES[scope] if r != "us"]
+    for j in range(per_region):
+        for k, rid in enumerate(region_ids):
+            angle = angles[(j * 3 + k) % len(angles)]
+            phrases = EVENT_PHRASES[angle]
+            phrase = _fill(phrases[(j + k) % len(phrases)], today)
+            places = " OR ".join(f'"{p}"' if " " in p else p for p in rg.REGIONS[rid].places)
+            add(Query(angle, f"{_join(phrase, _term(domain_key, domain_input, j + k))} ({places})", rid, "en", "news"))
+
+    # local languages (world only)
+    if scope == "world":
+        local = rg.INDUSTRY_LOCAL.get(domain_key)
+        if local:
+            lang_angles = ["name promised, not given", "deal", "carve-out or spin-off", "joint venture", "rebrand"]
+            for j in range(per_language):
+                for lg in rg.LANGUAGES.values():
+                    angle = lang_angles[j % len(lang_angles)]
+                    add(Query(angle, f"({lg.events[angle]}) ({local[lg.code]})", lg.region, lg.code, "news"))
+    plan += [q for q in base[12:] if q.text.lower() not in seen]
+    return plan

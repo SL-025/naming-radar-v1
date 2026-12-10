@@ -1,3 +1,13 @@
+---
+title: Brand Acumen Naming Radar
+emoji: 📡
+colorFrom: blue
+colorTo: indigo
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # Brand Acumen Naming Radar
 
 Type a domain (pharma, medical, tech, new phones, automobile, or any word). The tool searches public sources,
@@ -46,12 +56,26 @@ Built from `data/Opportunities_Scraping_on_Web.md` and `data/Outreach_Draft_Rule
 * Three free no-key sources in parallel: Google News, **Bing News** (new: its links carry the real article address, so the page can
   be opened and the quote checked; Google News links usually cannot be opened), and GDELT, plus wire feeds. Pages are fetched in
   parallel with a polite per-site delay. Duplicates keep the copy that can be opened.
+* **Worldwide search** (`--scope`, default `world`; the web page has a "Where to look" box). What the live tests showed: switching the
+  Google or Bing *edition* barely changes English results, so the tool widens coverage in other ways:
+  * `us`: the event plan only (quick).
+  * `english`: adds **trade and business press by name** (`publishers.py`, e.g. Fierce Pharma, Endpoints, BioPharma Dive, Reuters,
+    Economic Times, Straits Times, SCMP, Nikkei Asia ... asked for with `site:` searches) and the same events aimed at ten regions with
+    place words (UK and Ireland, Europe, India, Asia Pacific, East Asia, Middle East, Africa, Latin America, Canada). All of it is English, so
+    the fact checker reads it exactly as before.
+  * `world`: adds the events in **seven local languages** (German, French, Spanish, Portuguese, Italian, Japanese, Chinese). The fact
+    checker only reads English, so these never become scored rows. They go to a **Worldwide leads** sheet, marked NOT VERIFIED, with a
+    Google Translate link, for a person to read and add to the review by hand.
+  * Searches are queued most valuable first, and `--budget SECONDS` (default 480; about 140 online on Vercel) stops starting new
+    searches when time is up. The Run log says how many ran.
+  * Wire and newsroom feeds in `data/feeds.txt` (`URL` for every domain, `[pharma] URL` for one) are read on every run, online too.
+  * New Opportunities columns: *Found by searches aimed at* and *Independent publishers* (how many different outlets carry the signals).
 * Step 4 of the guide: for each candidate it searches `"<company>" "new name"` and `rebrand`; an announced name screens the company out.
 * Already-covered list (`data/already_covered.txt`, seeded from section 14 of the guide) plus `output/master_log.csv`, which every
   live run appends to and reads first.
 * Gates: newest signal within 60 days or **Hold: stale** (with the exact condition that lifts it); two signal kinds; person;
   new-leader wait; conflict (pending = 3).
-* Excel: **Summary, Scores (real formulas), Evidence, Opportunities, Screened out (days-old formula), Run log, Searches run**.
+* Excel: **Summary, Scores (real formulas), Evidence, Opportunities, Screened out (days-old formula), Worldwide leads, Run log, Searches run**.
   Opportunities also carries Timing risk, the Same-day check, What lifts the hold and Not verified. One-signal rows are listed in
   Screened out (not in the review sheet) on live runs.
 * `--ai`: a free LLM re-reads the quotes and may set a row aside, or tidy a company name, only by pointing to a phrase copied word
@@ -145,10 +169,13 @@ For long live runs use your computer or the included GitHub Actions workflow ins
 
 ## What was tested, and what was not
 
-Tested here (174 automated tests; the first 62 are from v1): rules and thresholds, signal detection for all ten moments, verbatim-quote check,
+Tested here (192 automated tests; the first 62 are from v1): rules and thresholds, signal detection for all ten moments, verbatim-quote check,
 two-signal rule, new-leader wait dates, dispute and conflict holds, no guessed emails, personal-email removal, past-example
 similarity, Excel round-trip (including a user inserting a column), Word layout and email rules, web wrapper flow,
 graceful handling when every source fails, and the live code path against a *fake* network.
+Worldwide search live check (10 Dec 2026, pharma, `--scope world`): about 2,000 articles collected against about 350 for the old plan,
+16 opportunities of which 7 actionable, 200 local-language leads. Not covered: pages behind paywalls (headline only), languages other than the seven
+above, and GDELT, which refuses more than one request per five seconds and often answers HTTP 429.
 v2 live checks (10 Dec 2026): Google News and Bing News searches, page fetching, the name check, send-day research and the Word
 build were run against the real web; the free public model answered at times and returned HTTP 402/503 at others. NOT tested with
 a real key: Gemini, Groq, OpenRouter, Mistral, Cerebras and Ollama (no keys were available), nor Vercel, nor SEC EDGAR, ClinicalTrials.gov
@@ -185,3 +212,22 @@ the Playbook rules above; they do not replace them.
 * The Word file also carries a send log (prospect, date, story, sources) and reminds you that the first five sends go to Bill or Kim.
 * Still needs Bill or Kim: which website to give prospects; Humira + Remicade in one email; Remicade's $100B; Activia's year;
   whether Brand Acumen may say "our team named" for names created earlier in Bill's career.
+
+
+## Hosting on Hugging Face Spaces (free, Docker)
+
+The block at the very top of this file is what Hugging Face reads (`sdk: docker`, `app_port: 7860`); GitHub shows it as a small table.
+
+1. Create a free account, then **New Space**: pick **Docker** as the SDK (blank template), public or private.
+2. Push this repository to the Space (Hugging Face gives you the address and asks for an access token as the password):
+   `git remote add space https://huggingface.co/spaces/<your-user>/<space-name>` then `git push space version-2:main`.
+3. Hugging Face builds the `Dockerfile` itself; the first build takes a few minutes. You do **not** connect your own Docker to it.
+   Anyone with the Space link can use it. Nothing is stored: each person downloads their own Excel or Word file, and the server
+   deletes it after an hour.
+4. Optional, under **Settings, Variables and secrets**: `GEMINI_API_KEY` (a secret, so the AI works for everyone with your free quota),
+   `NR_USER_AGENT` (a real contact), `NR_SEARCH_BUDGET` (seconds of searching, default 420).
+5. Test it on your own computer first, if you like: `docker build -t naming-radar .` then
+   `docker run -p 7860:7860 naming-radar` and open http://localhost:7860.
+
+On a server like this, runs happen in the background and the page shows progress ("Searching the news, 41 of 120"). On Vercel the run
+stays inside one request, so it keeps its shorter limits. Free Spaces go to sleep when idle and wake on the next visit.

@@ -1,4 +1,42 @@
-# Extra RSS feeds (press-release wires, company newsrooms). One URL per line.
-# Wire feed addresses change; if one fails, the Run log says so. Fix or delete the line.
+# Wire and newsroom feeds, one per line. Fetched in parallel on every run (also online).
+# `URL` is used for every domain. `[pharma] URL` is used only when the domain profile is pharma
+# (profiles: pharma, medical, tech, phones, automobile, hospitality, industrial).
+# A feed that stops working shows as a failure in the Run log. Fix or delete the line.
+# Feed items still have to pass the same event detection and fact checks as everything else.
+
+# --- press-release wires and general business, worldwide
 https://www.prnewswire.com/rss/news-releases-list.rss
-https://www.globenewswire.com/RssFeed/subjectcode/27-Mergers%20And%20Acquisitions/feedTitle/GlobeNewswire%20-%20Mergers%20And%20Acquisitions
+https://www.newswire.ca/rss/news-releases-list.rss
+https://feeds.bbci.co.uk/news/business/rss.xml
+https://www.straitstimes.com/news/business/rss.xml
+https://www.scmp.com/rss/92/feed
+https://asia.nikkei.com/rss/feed/nar
+https://www.business-standard.com/rss/companies-101.rss
+https://www.livemint.com/rss/companies
+https://www.cnbc.com/id/10001147/device/rss/rss.html
+
+# --- pharma
+[pharma] https://www.prnewswire.com/rss/health-latest-news/pharmaceuticals-list.rss
+[pharma] https://endpts.com/feed/
+[pharma] https://www.biopharmadive.com/feeds/news/
+[pharma] https://www.pharmaceutical-technology.com/feed/
+[pharma] https://economictimes.indiatimes.com/industry/healthcare/biotech/pharmaceuticals/rssfeeds/13358259.cms
+
+# --- medical
+[medical] https://www.medtechdive.com/feeds/news/
+[medical] https://www.prnewswire.com/rss/health-latest-news/pharmaceuticals-list.rss
+
+# --- tech and phones
+[tech] https://techcrunch.com/feed/
+[phones] https://techcrunch.com/feed/
+
+# --- automobile
+[automobile] https://electrek.co/feed/
+
+# --- hospitality
+[hospitality] https://skift.com/feed/
+[hospitality] https://www.hospitalitynet.org/rss/news.xml
+
+# --- consumer (used by every domain that sells to consumers)
+[phones] https://www.prnewswire.com/rss/consumer-products-and-retail-latest-news/consumer-products-and-retail-latest-news-list.rss
+[hospitality] https://www.prnewswire.com/rss/consumer-products-and-retail-latest-news/consumer-products-and-retail-latest-news-list.rss

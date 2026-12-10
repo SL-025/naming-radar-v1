@@ -16,12 +16,7 @@ def _p(rel: str) -> str:
 def cmd_find(a) -> int:
     from . import excel_out, pipeline
     from .sources import rss
-    feeds = []
-    fp = Path(a.feeds or _p("data/feeds.txt"))
-    if fp.exists():
-        feeds = [l.strip() for l in fp.read_text().splitlines() if l.strip() and not l.startswith("#")]
-    elif not a.offline:
-        feeds = rss.DEFAULT_FEEDS
+    feeds = [] if a.offline else (rss.read_feed_file(a.feeds or _p("data/feeds.txt")) or rss.DEFAULT_FEEDS)
     master = a.master_log or _p("output/master_log.csv")
     opps, log, _ = pipeline.run(
         a.domain, days=a.days, offline_path=a.offline, extra_queries=a.extra_query or [], use_gdelt=not a.no_gdelt,
@@ -30,7 +25,8 @@ def cmd_find(a) -> int:
         brand_check=a.brand_check, today=date.fromisoformat(a.today) if a.today else None,
         max_queries=a.max_queries, use_bing=not a.no_bing, covered_path=_p("data/already_covered.txt"), master_log=master,
         include_covered=a.include_covered, name_check=False if a.no_name_check else None, requested=a.requested or 0,
-        keep_research_only=a.keep_research_only or None, triage_client=_client(a))
+        keep_research_only=a.keep_research_only or None, triage_client=_client(a),
+        scope=a.scope, budget_seconds=a.budget or None)
     out = a.out or _p(f"output/Naming_Opportunities_{a.domain.replace(' ', '_')}_{log.today.isoformat()}.xlsx")
     banner = ("SYNTHETIC TEST DATA: companies and events are invented to test the tool." if any(o.synthetic for o in opps) else "")
     excel_out.write(opps, log, out, banner=banner)
@@ -190,6 +186,11 @@ def main(argv=None) -> int:
     f.add_argument("--ai", action="store_true", help="free-LLM triage of each candidate (can only set a row aside on a quoted phrase)")
     f.add_argument("--no-keyless", action="store_true", help="with --ai, never use the no-key public model")
     f.add_argument("--keep-research-only", action="store_true", help="keep one-signal rows in the Opportunities sheet (default: list them in Screened out)")
+    f.add_argument("--scope", choices=["us", "english", "world"], default="world",
+                   help="where to look: us (event searches only), english (+ trade and business press by name, + place words for every region), "
+                        "world (+ local-language searches, listed as unverified leads). Default world")
+    f.add_argument("--budget", type=int, default=480, metavar="SECONDS",
+                   help="stop starting new searches after this many seconds (0 = no limit). The most valuable searches run first. Default 480")
     f.add_argument("--no-bing", action="store_true", help="skip Bing News")
     f.add_argument("--include-covered", action="store_true", help="do not skip companies already covered")
     f.add_argument("--no-name-check", action="store_true", help="skip the '<company> new name' search")

@@ -1,0 +1,9 @@
+.git
+.github
+.pytest_cache
+.nr_cache
+__pycache__
+*.pyc
+output
+samples
+research

@@ -36,10 +36,10 @@ EXCEL (approved rows) --> Word: tables on top, per company: proof, why, person, 
 - openFDA (240 requests per minute and 1,000 per day per IP without a key) for the optional drug-name check.
 
 ## How you can check whether it works (in order)
-1. `python -m naming_radar selftest` (174 tests, no internet).
+1. `python -m naming_radar selftest` (192 tests, no internet).
 2. `python -m naming_radar demo` and open the two files in output/ (synthetic data).
 3. `python -m naming_radar selftest --live` on your computer.
-4. `python -m naming_radar find --domain pharma --days 14`; open the Run log sheet first, then 3 rows: click every source link.
+4. `python -m naming_radar find --domain pharma --days 14` (add `--scope us` for a quick run, `--budget 240` to cap the search time); open the Run log sheet first, then 3 rows: click every source link.
 5. Approve one row, run `draft`, read the three emails, edit in your own voice.
    End Of Year Outreach is optional: before `draft`, add a column named `EOY` (header in row 4 of Opportunities) and type `Yes` on the approved companies that should get it. No EOY column, or any value other than Yes, means normal emails.
 Compare the first live result with what I found by hand for the same domain; differences show what the rules miss.

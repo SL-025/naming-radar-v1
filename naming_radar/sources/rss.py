@@ -117,13 +117,13 @@ def parse_rss(xml_text: str, *, source: str, query: str = "") -> list[Article]:
 
 
 def google_news(queries: list[str], *, days: int = 14, lang: str = "en-US", country: str = "US",
-                limit_per_query: int = 40) -> tuple[list[Article], SourceReport]:
+                limit_per_query: int = 40, ceid: str | None = None) -> tuple[list[Article], SourceReport]:
     arts: list[Article] = []
     errors = []
     for q in queries:
         full_q = f"{q} when:{days}d"
         url = (f"https://news.google.com/rss/search?q={quote_plus(full_q)}"
-               f"&hl={lang}&gl={country}&ceid={country}:{lang.split('-')[0]}")
+               f"&hl={lang}&gl={country}&ceid={ceid or country + ':' + lang.split('-')[0]}")
         try:
             r = http.get(url)
             if r.status_code != 200:
@@ -136,7 +136,7 @@ def google_news(queries: list[str], *, days: int = 14, lang: str = "en-US", coun
                               note="; ".join(errors[:3]))
 
 
-def bing_news(queries: list[str], *, days: int = 60, limit_per_query: int = 30) -> tuple[list[Article], SourceReport]:
+def bing_news(queries: list[str], *, days: int = 60, limit_per_query: int = 30, market: str = "en-US") -> tuple[list[Article], SourceReport]:
     """Bing News RSS (no key). Links are unwrapped to the real article address. Bing's feed has no reliable age
     filter, so items older than `days` are dropped here."""
     from datetime import timedelta
@@ -145,7 +145,7 @@ def bing_news(queries: list[str], *, days: int = 60, limit_per_query: int = 30) 
     cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
     for q in queries:
         # sortbydate gives newest first (about 4x more, and fresher, items than the default relevance order)
-        url = f"https://www.bing.com/news/search?q={quote_plus(q)}&format=rss&setlang=en-US&qft=sortbydate%3d%221%22"
+        url = f"https://www.bing.com/news/search?q={quote_plus(q)}&format=rss&mkt={market}&setlang={market.split('-')[0]}&qft=sortbydate%3d%221%22"
         try:
             r = http.get(url)
             if r.status_code != 200:
@@ -196,19 +196,51 @@ def gdelt(queries: list[str], *, days: int = 14, limit_per_query: int = 50) -> t
 # can fix one without touching code. One URL per line, '#' for comments.
 DEFAULT_FEEDS = [
     "https://www.prnewswire.com/rss/news-releases-list.rss",
-    "https://www.globenewswire.com/RssFeed/subjectcode/27-Mergers%20And%20Acquisitions/feedTitle/GlobeNewswire%20-%20Mergers%20And%20Acquisitions",
+    "https://www.newswire.ca/rss/news-releases-list.rss",
+    "https://feeds.bbci.co.uk/news/business/rss.xml",
 ]
 
 
+def select_feeds(lines: list[str], domain_key: str) -> list[str]:
+    """Lines of data/feeds.txt: `URL` is used for every domain, `[pharma] URL` only for that domain."""
+    out = []
+    for l in lines:
+        l = l.strip()
+        if not l or l.startswith("#"):
+            continue
+        if l.startswith("["):
+            tag, _, url = l.partition("]")
+            if tag[1:].strip().lower() != domain_key.lower():
+                continue
+            l = url.strip()
+        if l.startswith("http"):
+            out.append(l)
+    return out
+
+
+def read_feed_file(path) -> list[str]:
+    from pathlib import Path as _P
+    p = _P(path)
+    return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+
+
 def feeds(urls: list[str]) -> tuple[list[Article], SourceReport]:
+    """Wire and newsroom feeds, fetched in parallel (each is a different host, so this stays polite)."""
+    from concurrent.futures import ThreadPoolExecutor
     arts, errors = [], []
-    for u in urls:
+
+    def one(u: str):
         try:
             r = http.get(u)
             if r.status_code == 200:
-                arts.extend(parse_rss(r.text, source="feed:" + urlparse(u).hostname))
-            else:
-                errors.append(f"HTTP {r.status_code} {u[:50]}")
+                return parse_rss(r.text, source="feed:" + urlparse(u).hostname), ""
+            return [], f"HTTP {r.status_code} {u[:50]}"
         except Exception as e:  # noqa: BLE001
-            errors.append(f"{type(e).__name__}: {u[:40]}")
+            return [], f"{type(e).__name__}: {u[:40]}"
+
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(urls)))) as ex:
+        for got, err in ex.map(one, urls):
+            arts.extend(got)
+            if err:
+                errors.append(err)
     return arts, SourceReport("press_feeds", ok=bool(arts) or not errors, count=len(arts), note="; ".join(errors[:3]))

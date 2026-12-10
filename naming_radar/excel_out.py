@@ -35,6 +35,7 @@ COLS = [  # (header, width)
     ("Naming need", 9), ("Timing", 9), ("Budget and scale", 9), ("Decision-maker", 9), ("Credential fit", 9),
     ("Conflict-free", 9), ("Total (formula)", 9), ("Score reasons", 60), ("Why held", 34), ("Your notes", 30),
     ("Timing risk", 40), ("Same-day check (every send day)", 44), ("What lifts the hold", 40), ("Not verified", 44),
+    ("Found by searches aimed at", 26), ("Independent publishers (count: names)", 40),
 ]
 SCORE_COLS = list(range(23, 29))  # W..AB (1-based)
 
@@ -57,6 +58,32 @@ def _dates(o: Opportunity) -> str:
     ds = sorted({s.published.date().isoformat() for s in o.signals if s.published})
     return ", ".join(ds)
 
+
+
+def _region_label(rid: str) -> str:
+    from .regions import REGIONS
+    return REGIONS[rid].label if rid in REGIONS else (rid or "")
+
+
+def _where_found(o) -> str:
+    ids = []
+    for s in o.signals:
+        for r in (s.extra or {}).get("regions") or ["us"]:
+            if r not in ids:
+                ids.append(r)
+    return ", ".join(_region_label(r) for r in ids)
+
+
+def _publishers(o) -> str:
+    """How many different publishers carry the signals (a second independent outlet makes a signal better verified)."""
+    from urllib.parse import urlparse
+    names: dict[str, str] = {}
+    for s in o.signals:
+        host = (urlparse(s.url).hostname or "").lower().removeprefix("www.")
+        key = (s.publisher or host).strip().lower()
+        if key:
+            names.setdefault(key, s.publisher or host)
+    return f"{len(names)}: " + ", ".join(sorted(names.values()))[:200] if names else ""
 
 def write(opps: list[Opportunity], log: RunLog, path: str | Path, *, banner: str = "") -> Path:
     wb = Workbook()
@@ -153,6 +180,8 @@ def write(opps: list[Opportunity], log: RunLog, path: str | Path, *, banner: str
         ws.cell(row=r, column=34, value=o.same_day_check)
         ws.cell(row=r, column=35, value=o.lift_condition)
         ws.cell(row=r, column=36, value=o.not_verified)
+        ws.cell(row=r, column=37, value=_where_found(o))
+        ws.cell(row=r, column=38, value=_publishers(o))
         for j in range(1, len(COLS) + 1):
             cell = ws.cell(row=r, column=j)
             if not (SCORE_COLS[0] <= j <= SCORE_COLS[-1]):
@@ -337,6 +366,8 @@ def write(opps: list[Opportunity], log: RunLog, path: str | Path, *, banner: str
             ("Requested", (str(log.requested) if log.requested else "not stated") + " (a target, not a promise)"),
             ("Method", "Event-based searches (not name searches) on Google News, Bing News and GDELT; pages opened and the verbatim quote checked; "
                        "same-name check by search; two signal kinds, freshness, person, new-leader wait and conflict gates; six-criterion score."),
+            ("Search area", {"us": "United States and global English news", "english": "English-language news in every region, plus trade and business press by name",
+                             "world": "English news in every region, trade and business press by name, and local-language searches (unverified leads)"}.get(log.scope, log.scope)),
             ("Search plan", log.plan_topics or "offline data (no live searches)"),
             ("Result", f"{npass} pursue, {nhold} hold or find-contact, {len(opps) - npass - nhold} research only, {len(log.screened)} screened out"),
             ("", "")]
@@ -359,17 +390,43 @@ def write(opps: list[Opportunity], log: RunLog, path: str | Path, *, banner: str
     lg.column_dimensions["B"].width = 110
     if log.searches:
         sl = wb.create_sheet("Searches run")
-        for j, h in enumerate(["Source", "Angle", "Query", "Items found", "Status"], 1):
+        for j, h in enumerate(["Source", "Angle", "Query", "Items found", "Status", "Region", "Language", "Kind of search"], 1):
             sl.cell(row=1, column=j, value=h)
-        _style_header(sl, 1, 5)
+        _style_header(sl, 1, 8)
         for r, sr in enumerate(log.searches, 2):
-            for j, v in enumerate([sr.source, sr.angle, sr.query, sr.found, "OK" if sr.ok else f"FAILED {sr.note}"], 1):
+            for j, v in enumerate([sr.source, sr.angle, sr.query, sr.found, ("OK" if sr.ok else f"FAILED {sr.note}") if not sr.note.startswith("not run") else sr.note,
+                                   _region_label(sr.region), sr.lang, sr.channel], 1):
                 c = sl.cell(row=r, column=j, value=v)
                 c.font = Font(name=FONT, size=10)
                 c.alignment = Alignment(wrap_text=True, vertical="top")
-        for j, w in enumerate([14, 30, 80, 12, 30], 1):
+        for j, w in enumerate([14, 30, 80, 12, 30, 22, 10, 16], 1):
             sl.column_dimensions[get_column_letter(j)].width = w
         sl.freeze_panes = "A2"
+
+    # ---------------- worldwide leads: other-language hits the fact checker cannot read
+    if log.leads:
+        wl = wb.create_sheet("Worldwide leads")
+        hdr = ["Published", "Language", "Region", "Headline (original language)", "Publisher", "Event searched for", "Link", "Read in English (translate)", "Status"]
+        for j, h in enumerate(hdr, 1):
+            wl.cell(row=1, column=j, value=h)
+        _style_header(wl, 1, len(hdr))
+        from urllib.parse import quote
+        from .regions import LANGUAGES
+        for r, a in enumerate(log.leads, 2):
+            lang = a.extra.get("lang", "")
+            vals = [a.published.date() if a.published else None, LANGUAGES[lang].label if lang in LANGUAGES else lang,
+                    _region_label(a.extra.get("region", "")), a.title, a.publisher, a.extra.get("angle", ""), a.url,
+                    "https://translate.google.com/translate?sl=auto&tl=en&u=" + quote(a.url, safe=""),
+                    "NOT VERIFIED. Read it (translate link), confirm the facts and the name status, then add it to the review by hand if it qualifies."]
+            for j, v in enumerate(vals, 1):
+                c = wl.cell(row=r, column=j, value=v)
+                c.font = Font(name=FONT, size=10)
+                c.alignment = Alignment(wrap_text=True, vertical="top")
+            wl.cell(row=r, column=1).number_format = "yyyy-mm-dd"
+        for j, w in enumerate([12, 12, 22, 60, 24, 26, 50, 50, 50], 1):
+            wl.column_dimensions[get_column_letter(j)].width = w
+        wl.freeze_panes = "A2"
+        wl.auto_filter.ref = f"A1:{get_column_letter(len(hdr))}{len(log.leads) + 1}"
 
     # ---------------- screened out (every candidate that was set aside, with the reason)
     sc = wb.create_sheet("Screened out")
@@ -400,10 +457,10 @@ def write(opps: list[Opportunity], log: RunLog, path: str | Path, *, banner: str
         dt.cell(row=r, column=2, value=js)
     dt.cell(row=1, column=4, value="meta")
     dt.cell(row=1, column=5, value=json.dumps({"domain": log.domain_input, "today": log.today.isoformat(),
-                                                "synthetic": any(o.synthetic for o in opps), "requested": log.requested}))
+                                                "synthetic": any(o.synthetic for o in opps), "requested": log.requested, "scope": log.scope}))
     dt.sheet_state = "hidden"
 
-    want = ["Read Me", "Summary", "Scores", "Evidence", "Opportunities", "Screened out", "Run log", "Checks", "Searches run", "_data"]
+    want = ["Read Me", "Summary", "Scores", "Evidence", "Opportunities", "Screened out", "Worldwide leads", "Run log", "Checks", "Searches run", "_data"]
     wb._sheets = [wb[n] for n in want if n in wb.sheetnames] + [w for w in wb._sheets if w.title not in want]
     wb.active = wb.sheetnames.index("Opportunities")
     out = Path(path)

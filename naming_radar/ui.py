@@ -157,6 +157,13 @@ PAGE = r"""<!doctype html>
         </div>
         <label for="days">Freshness limit (newest news must be this recent)</label>
         <div class="row"><input id="days" name="days" type="range" min="7" max="60" value="60"><span class="val" id="daysVal">60 days</span></div>
+        <label for="scope">Where to look</label>
+        <select id="scope" name="scope">
+          <option value="world" selected>Whole world: English news everywhere, trade and business press, and local-language leads</option>
+          <option value="english">English news everywhere, trade and business press (all verified)</option>
+          <option value="us">Quick: event searches only</option>
+        </select>
+        <p class="hint">Local-language hits are never scored: they go to a "Worldwide leads" sheet with a translate link, unverified, for a person to read. Online runs stop searching after about 2 minutes; the Run log says how many searches ran.</p>
         <label for="requested">How many do you want? (a target, the list is never padded)</label>
         <input id="requested" name="requested" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="2" placeholder="optional, e.g. 5">
         <label class="toggle"><input type="checkbox" id="aiFind" name="ai"><span class="sw"></span>Double-check each candidate with a free AI model (can only set a row aside on a quote)</label>
@@ -278,7 +285,34 @@ PAGE = r"""<!doctype html>
     return "Something went wrong (code "+res.status+"). Please try again.";
   }
 
+  // On a server that keeps running (not Vercel) the run happens in the background and this page shows its progress.
+  var asyncMode=false;
+  fetch("/config").then(function(r){return r.json()}).then(function(j){asyncMode=!!j.async}).catch(function(){});
+  function wait(ms){return new Promise(function(r){setTimeout(r,ms)})}
+  async function runJob(url, fd, fallbackName){
+    var res=await fetch(url+"/start",{method:"POST",body:fd});
+    if(!res.ok) throw new Error(await errorText(res));
+    var id=(await res.json()).id, st=$("status"), misses=0;
+    clearInterval(timer);
+    for(;;){
+      await wait(2000);
+      var j=null;
+      try{
+        var s=await fetch("/job/"+id);
+        if(!s.ok) throw new Error(await errorText(s));
+        j=await s.json(); misses=0;
+      }catch(err){ if(++misses>5) throw err; continue }
+      st.textContent=j.msg+(j.total?" ("+j.done+" of "+j.total+")":"")+" · "+j.seconds+" s";
+      if(j.state==="error") throw new Error(j.error||"Something went wrong. Please try again.");
+      if(j.state==="done") break;
+    }
+    var f=await fetch("/job/"+id+"/file");
+    if(!f.ok) throw new Error(await errorText(f));
+    return {blob:await f.blob(), name:fileNameFrom(f,fallbackName)};
+  }
+
   async function run(url, fd, fallbackName){
+    if(asyncMode) return runJob(url, fd, fallbackName);
     var res=await fetch(url,{method:"POST",body:fd});
     if(!res.ok) throw new Error(await errorText(res));
     return {blob:await res.blob(), name:fileNameFrom(res,fallbackName)};
