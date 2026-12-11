@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
-from . import extract, namecheck
+from . import config, extract, namecheck
 from .model import Opportunity
 from .sources import Article, rss
 
@@ -107,7 +107,11 @@ def gather(o: Opportunity, today: date, *, days: int = 90, searcher=None, fetch:
     """Verified facts for one company: the stage-1 signals plus fresh public news. Never raises."""
     co = base_company(o.company)
     brief = Brief(company=co, facts=from_signals(o))
-    toks = [t.lower() for t in re.findall(r"[A-Za-z0-9]{3,}", co)][:2]
+    words = namecheck.phrase(o.company)
+    rel = config.RELEVANCE.get(o.domain)
+    # a one-word or guessed name ("Angel") matches bourbon and football clubs, so its researched facts must also be about the domain
+    ambiguous = len(words) <= 1 or o.company_conf != "high"
+    rel_rx = re.compile(rf"(?<![A-Za-z])(?:{rel})", re.I) if (rel and ambiguous) else None
     queries = [f'"{co}" brand OR name OR launch', f'"{co}" announces', f'"{co}" "new name" OR rebrand']
     arts: list[Article] = []
     ok = False
@@ -120,14 +124,13 @@ def gather(o: Opportunity, today: date, *, days: int = 90, searcher=None, fetch:
     brief.searched = queries
     if not ok:
         brief.notes.append("Fresh news search could not run: only the stage-1 facts are used.")
-    # name status on the same results (the send-day check)
-    brief.name = namecheck.read(o.company, arts) if ok else namecheck.NameCheck(status="unknown", searched=queries)
-    brief.name.searched = queries
+    # name status: the very same check (same searches, same rule) that ran when the Excel was made, so the two stages cannot disagree
+    brief.name = namecheck.check(o.company, days=max(days, 90), searcher=searcher)
     seen_urls = {f.url for f in brief.facts}
     cutoff = datetime.combine(today, datetime.min.time()).replace(tzinfo=None)
     cands = []
     for a in arts:
-        if a.url in seen_urls or (toks and toks[0] not in f"{a.title} {a.summary}".lower()):
+        if a.url in seen_urls or not namecheck.mentions(f"{a.title} {a.summary}", words):
             continue
         if a.published and (cutoff - a.published).days > days:
             continue
@@ -149,7 +152,9 @@ def gather(o: Opportunity, today: date, *, days: int = 90, searcher=None, fetch:
             u = u.strip()
             if not (25 <= len(u) <= 320) or not EVENT_VERBS.search(u):
                 continue
-            if toks and toks[0] not in u.lower() and u is not a.title:
+            if u is not a.title and not namecheck.mentions(u, words):
+                continue
+            if rel_rx is not None and not rel_rx.search(f"{u} {a.title}"):
                 continue
             if any(same_story(u, f.text) for f in brief.facts):
                 continue

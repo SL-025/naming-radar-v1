@@ -378,6 +378,8 @@ def write(opps: list[Opportunity], log: RunLog, path: str | Path, *, banner: str
     for sr in log.sources:
         rows.append((sr.name, f"{'OK' if sr.ok else 'FAILED'}: {sr.count} item(s). {sr.note}"))
     rows.append(("", ""))
+    if log.dropped_examples:
+        rows.append(("Off-domain examples dropped", "; ".join(log.dropped_examples)))
     for n in log.notes:
         rows.append(("Note", n))
     for i, (k, v) in enumerate(rows, 1):

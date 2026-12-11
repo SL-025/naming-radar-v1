@@ -38,7 +38,9 @@ def _client_from(form):
     provider, key = (form.get("ai_provider") or "").strip(), (form.get("ai_key") or "").strip()[:300]
     if provider in llm.PROVIDERS and key:
         keys[provider] = key
-    client = llm.LLM(keys=keys, timeout=45)
+    # a key the person pasted is theirs, so it is tried first; the server's own keys and the other providers follow
+    order = ([provider] + [p for p in llm.DEFAULT_ORDER if p != provider]) if keys else None
+    client = llm.LLM(keys=keys, order=order, timeout=45)
     return client if client.available() else None
 
 
@@ -136,12 +138,14 @@ def _find_prepare(form):
         feeds = rss.read_feed_file(ROOT / "data" / "feeds.txt") or rss.DEFAULT_FEEDS
         if os.environ.get("VERCEL"):
             # Vercel stops a request after 300 seconds: a time budget for the searches, fewer pages and name checks
-            kwargs.update(max_fetch=20, use_gdelt=True, feeds=feeds, max_queries=8, max_name_checks=6,
+            kwargs.update(max_fetch=20, use_gdelt=True, feeds=feeds, max_queries=8, max_name_checks=10,
                           scope=scope, budget_seconds=int(os.environ.get("NR_SEARCH_BUDGET", "140")))
         else:
             # your own server (a laptop, Hugging Face, Render ...): the same limits as the command line
-            kwargs.update(max_fetch=60, use_gdelt=True, feeds=feeds, max_queries=24, max_name_checks=20,
+            kwargs.update(max_fetch=60, use_gdelt=True, feeds=feeds, max_queries=24, max_name_checks=40,
                           scope=scope, budget_seconds=int(os.environ.get("NR_SEARCH_BUDGET", "420")))
+    if form.get("keep_ro"):
+        kwargs["keep_research_only"] = True
     client = _client_from(form) if form.get("ai") and not sample else None
     if client:
         kwargs["triage_client"] = client

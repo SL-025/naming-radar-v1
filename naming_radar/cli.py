@@ -26,7 +26,7 @@ def cmd_find(a) -> int:
         max_queries=a.max_queries, use_bing=not a.no_bing, covered_path=_p("data/already_covered.txt"), master_log=master,
         include_covered=a.include_covered, name_check=False if a.no_name_check else None, requested=a.requested or 0,
         keep_research_only=a.keep_research_only or None, triage_client=_client(a),
-        scope=a.scope, budget_seconds=a.budget or None)
+        scope=a.scope, budget_seconds=a.budget or None, strict_domain=not a.loose_domain)
     out = a.out or _p(f"output/Naming_Opportunities_{a.domain.replace(' ', '_')}_{log.today.isoformat()}.xlsx")
     banner = ("SYNTHETIC TEST DATA: companies and events are invented to test the tool." if any(o.synthetic for o in opps) else "")
     excel_out.write(opps, log, out, banner=banner)
@@ -191,6 +191,8 @@ def main(argv=None) -> int:
                         "world (+ local-language searches, listed as unverified leads). Default world")
     f.add_argument("--budget", type=int, default=480, metavar="SECONDS",
                    help="stop starting new searches after this many seconds (0 = no limit). The most valuable searches run first. Default 480")
+    f.add_argument("--loose-domain", action="store_true",
+                   help="keep search results that never mention the domain (default: they are dropped as off-domain)")
     f.add_argument("--no-bing", action="store_true", help="skip Bing News")
     f.add_argument("--include-covered", action="store_true", help="do not skip companies already covered")
     f.add_argument("--no-name-check", action="store_true", help="skip the '<company> new name' search")

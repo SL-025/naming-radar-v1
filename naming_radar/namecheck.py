@@ -52,25 +52,49 @@ class NameCheck:
         return "Name check could not run (searches failed). Check the company news page by hand. " + " | ".join(self.searched)
 
 
-def _tokens(company: str) -> list[str]:
-    first = re.split(r"\s*(?:\+|/)\s*", company)[0]
+LEGAL_WORDS = {"inc", "corp", "corporation", "co", "company", "ltd", "limited", "plc", "llc", "ag", "sa", "nv", "gmbh", "the"}
+# trailing words that headlines usually leave out ("Veltrax Therapeutics" is "Veltrax" in the news)
+DESCRIPTOR_WORDS = {"therapeutics", "pharmaceuticals", "pharmaceutical", "pharma", "biosciences", "biotech", "biopharma", "health",
+                    "healthcare", "medical", "technologies", "technology", "systems", "labs", "laboratories", "group", "holdings",
+                    "international", "industries", "enterprises", "solutions", "partners", "capital", "electronics", "global"}
+
+
+def phrase(company: str) -> list[str]:
+    """The words that name the company, in order: "THE HOME DEPOT" -> [home, depot]; "WIM EX and WIM EX PRO" -> [wim, ex].
+    Matching on the whole phrase (not the first two letters-and-numbers tokens) is what keeps "and", "the" or "new" from
+    matching every article on the web."""
+    first = re.split(r"\s*(?:\+|/)\s*|\s+(?:and|&)\s+", company)[0]
     first = re.sub(r"\([^)]*\)", "", first)
-    return [t.lower() for t in re.findall(r"[A-Za-z0-9]{3,}", clean_org(first))][:2]
+    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9&'\-]*", clean_org(first))
+    words = [w.lower() for w in words]
+    while words and words[0] in LEGAL_WORDS:
+        words.pop(0)
+    while words and (words[-1] in LEGAL_WORDS or (len(words) > 1 and words[-1] in DESCRIPTOR_WORDS)):
+        words.pop()
+    return words[:4]
+
+
+def mentions(text: str, words: list[str]) -> bool:
+    """True when the company's name appears in the text as whole words, in order (possessive and plural allowed)."""
+    if not words:
+        return False
+    rx = r"(?<![A-Za-z0-9])" + r"[\s\-]+".join(re.escape(w) for w in words) + r"(?:['’]s|s)?(?![A-Za-z0-9])"
+    return bool(re.search(rx, text, re.I))
 
 
 def read(company: str, arts: list[Article]) -> NameCheck:
     """Decide from already-fetched search results. Pure function, so it is easy to test."""
-    toks = _tokens(company)
+    words = phrase(company)
     nc = NameCheck()
     for a in sorted(arts, key=lambda x: x.published or datetime.min, reverse=True):
         text = f"{a.title}. {a.summary}"
-        if toks and not any(t in text.lower() for t in toks):
+        if not mentions(text, words):
             continue
         nc.seen += 1
         if a.published and (nc.newest is None or a.published > nc.newest):
             nc.newest = a.published
         for sent in re.split(r"(?<=[.!?])\s+", text):
-            if STILL_OPEN.search(sent):
+            if STILL_OPEN.search(sent) or not mentions(sent, words):      # the sentence itself must be about this company
                 continue
             if any(rx.search(sent) for rx in CHOSEN):
                 nc.status, nc.evidence, nc.url, nc.published = "chosen", sent.strip()[:240], a.url, a.published

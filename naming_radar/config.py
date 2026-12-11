@@ -323,6 +323,8 @@ DOMAINS = {
             'smartphone brand rebrand OR "new brand" OR "sub-brand"',
             'smartphone trademark lawsuit "name"',
             'phone maker "to acquire" OR merger OR "spin-off"',
+            'smartphone "new brand" OR "new series" OR "new line" name "will be called" OR "to be named" OR "name not yet announced"',
+            'smartphone OR handset brand "joint venture" OR "enters India" OR "enters the U.S." OR "global launch"',
         ],
         "keywords": ["phone", "smartphone", "handset", "mobile", "android", "foldable", "device"],
         "use_clinicaltrials": False,
@@ -381,6 +383,43 @@ DOMAINS = {
         "example_industries": [],
     },
 }
+
+
+# What makes a headline "about" a domain. The search engines already get domain words, but they match loosely
+# (a trademark query returned Taylor Swift and Tiger Woods for phones), so every search result must also carry one of
+# these words in its title or summary. Whole words or word starts, never short fragments ("ev" must not match "event").
+RELEVANCE = {
+    "pharma": r"pharma\w*|drugs?|drugmaker\w*|biotech\w*|biopharma\w*|fda|clinical|therapeutic\w*|therapies|medicines?|vaccines?|oncolog\w*|"
+              r"patients?|life sciences|genomic\w*|cdmo|biolog\w*|phase [123i]+\b|trials?\b|api maker",
+    "medical": r"medical|medtech|hospitals?|health ?care|health systems?|clinics?|clinical|surgical|diagnostic\w*|patients?|fda|"
+               r"nursing|telehealth|biomedical|orthop\w*|implants?",
+    "tech": r"software|saas|cloud|artificial intelligence|\bai\b|machine learning|chips?\b|semiconductor\w*|platforms?|start-?ups?|"
+            r"cyber\w*|data cent\w*|\bapps?\b|technolog\w*|digital|fintech|robot\w*|quantum|\btech\b|gadgets?|computing",
+    "phones": r"phones?\b|smartphones?|handsets?|mobile (?:phones?|devices?|brand|maker)|iphone|galaxy|pixel|android|\bios\b|foldables?|"
+              r"flip ?phones?|wearables?|smart ?watch\w*|smart rings?|earbuds|tablets?|\b5g\b|snapdragon|dimensity|chipsets?|oneplus|xiaomi|"
+              r"redmi|poco\b|oppo|vivo\b|realme|honor\b|huawei|motorola|\bmoto\b|nokia|\bhmd\b|nothing (?:phone|ear|os)|fairphone|samsung|"
+              r"apple|xperia|tecno|infinix|itel\b|transsion|\bzte\b|blackberry|qualcomm|mediatek|\boem\b|handset maker|telecom\w*|carriers?|"
+              r"\bmwc\b|\bces\b|\bifa\b|device maker|consumer electronics",
+    "automobile": r"auto\w*|car ?makers?|cars?\b|vehicles?|\bevs?\b|electric|\bsuvs?\b|trucks?|\boems?\b|mobility|dealers?\b|motors?\b|"
+                  r"batter\w+|sedan|pickup|fleet|ride-?hailing",
+    "hospitality": r"hotels?|resorts?|airlines?|travel\w*|cruises?|loyalty|hospitality|theme parks?|restaurants?|touris\w*|lodging|"
+                   r"airports?|booking|vacations?|hostel\w*|casino\w*",
+    "industrial": r"industr\w*|chemicals?|manufactur\w*|equipment|materials?|plants?\b|machinery|steel|mining|packaging|construction|"
+                  r"aerospace|engineering|building products|factory|factories|coatings?|plastics?|metals?\b",
+}
+
+
+def relevance_re(domain_key: str, prof: dict):
+    """Compiled pattern a search result must match to count as being about this domain, or None for no gate
+    (an unknown domain with no usable words)."""
+    if domain_key in RELEVANCE:
+        pat = RELEVANCE[domain_key]
+    else:
+        words = [w for w in prof.get("keywords", []) if len(w) >= 3]
+        if not words:
+            return None
+        pat = "|".join(re.escape(w) + r"\w*" for w in words)
+    return re.compile(rf"(?<![A-Za-z])(?:{pat})", re.I)
 
 
 def resolve_domain(name: str) -> tuple[str, dict]:

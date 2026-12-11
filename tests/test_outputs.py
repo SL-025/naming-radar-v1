@@ -101,19 +101,25 @@ def docx_all(xlsx, tmp_path):
     return Document(out), ap
 
 
-def test_word_layout_follows_the_outreach_rules(docx_all):
+def test_word_layout_is_lean_companies_table_then_facts_and_emails(docx_all):
     doc, ap = docx_all
     heads = [p.text for p in doc.paragraphs]
-    order = ["The result in short", "At a glance", "What I checked", "Primary emails", "Backup emails", "Not recommended, and why", "Before you send"]
+    order = ["Companies", "Facts checked", "Primary emails", "Backup emails"]
     pos = [heads.index(h) for h in order]
     assert pos == sorted(pos)
     first_table = doc.tables[0]
-    assert [c.text for c in first_table.rows[0].cells] == ["#", "Company", "Verdict", "Score /30", "Why", "Day 0"]
+    assert [c.text for c in first_table.rows[0].cells] == ["#", "Company", "Person to contact", "Day 0", "Emails", "Note"]
     assert len(first_table.rows) == len(ap) + 1
-    assert "SYNTHETIC TEST DATA" in doc.paragraphs[2].text and "No email addresses or LinkedIn profiles were looked up" in doc.paragraphs[1].text
-    assert any(h.startswith("Email 1, Day 0 (") for h in heads) and any("words, excluding salutation and sign-off." in h for h in heads)
-    assert any(h.startswith("Why it differs:") for h in heads) and any(h.startswith("Send: only if the primary has not replied") for h in heads)
-    assert any("Not verified:" in p.text for p in doc.paragraphs)
+    assert "SYNTHETIC TEST DATA" in doc.paragraphs[2].text and "no email addresses or LinkedIn pages were looked up" in doc.paragraphs[1].text
+    assert any(h.startswith("Email 1, Day 0 (") for h in heads) and any(h.startswith("Backup email 3, Day 12 (") for h in heads)
+    assert any(h.startswith("Send only if the primary has not replied") for h in heads)
+    # everything the reviewer called unneeded is gone
+    for gone in ("The result in short", "At a glance", "What I checked", "Not recommended, and why", "Before you send",
+                 "Send log (prospect, date, story used, sources)", "Wording:", "Rules:"):
+        assert not any(h.startswith(gone) for h in heads), gone
+    assert not any("words, excluding salutation and sign-off" in h for h in heads)
+    assert not any("Not verified:" in h for h in heads)
+    assert len(doc.tables) == 1 + 6 * (len(ap))          # the companies table plus one box per email, nothing else
 
 
 def test_three_emails_per_company_with_cadence(docx_all):
@@ -161,13 +167,12 @@ def test_past_example_present_only_when_similar(docx_all):
             assert "Our team created" not in d0 and "Our team named" not in d0
 
 
-def test_new_leader_row_shows_wait_in_the_glance_table(docx_all):
+def test_new_leader_row_shows_wait_in_the_companies_table(docx_all):
     doc, _ = docx_all
     row = next(r for r in doc.tables[0].rows if "Brindle" in r.cells[1].text)
-    assert "Wed 23 Dec 2026" in row.cells[5].text              # Day 0 moved to the end of the 4-week wait, on a Wednesday
-    assert "Hold: wait" in row.cells[2].text
-    block = "\n".join(c.text for t in doc.tables for r in t.rows for c in r.cells)
-    assert "wait until 2026-12-23" in block
+    assert "Wed 23 Dec 2026" in row.cells[3].text              # Day 0 moved to the end of the 4-week wait, on a Wednesday
+    assert "Hold: wait" in row.cells[5].text
+    assert any(p.text.startswith("New leader: wait until 2026-12-23") for p in doc.paragraphs)
 
 
 def test_not_recommended_lists_unapproved_rows(xlsx):
@@ -218,7 +223,7 @@ def test_eoy_is_off_unless_the_reviewer_adds_an_eoy_column(xlsx, tmp_path):
     assert not any(a.eoy for a in ap)
     out = drafts.write(ap, tmp_path / "n.docx", sender="T", start=TODAY, domain="pharma", synthetic=True, live=False, today=TODAY)
     text = "\n".join(p.text for p in Document(out).paragraphs)
-    assert "End of Year" not in text and "120-word limit does not apply" not in text
+    assert "End of Year" not in text and "[End of Year version]" not in text
 
 
 def test_eoy_column_marks_only_the_rows_with_yes(xlsx, tmp_path):
@@ -231,9 +236,11 @@ def test_eoy_column_marks_only_the_rows_with_yes(xlsx, tmp_path):
     assert any("EOY value 'maybe'" in w for w in by["Pelagic"].warnings)
     out = drafts.write(ap, tmp_path / "e.docx", sender="T", start=TODAY, domain="pharma", synthetic=True, live=False, today=TODAY)
     d = Document(out)
-    counts = [t.text for t in d.paragraphs if "120-word limit does not apply" in t.text]
-    assert len(counts) == 6                      # 3 primary + 3 backup emails, for Veltrax only
-    assert any("EOY = Yes" in c.text for t in d.tables for r in t.rows for c in r.cells)
+    tagged = [t.text for t in d.paragraphs if t.text.endswith("[End of Year version]")]
+    assert len(tagged) == 6                      # 3 primary + 3 backup emails, for Veltrax only
+    table = d.tables[0]
+    modes = {r.cells[1].text.split()[0]: r.cells[4].text for r in table.rows[1:]}
+    assert modes["Veltrax"] == "End of Year" and modes["Pelagic"] == "Standard"
 
 
 def test_eoy_column_alone_does_not_approve_or_change_other_rows(xlsx):

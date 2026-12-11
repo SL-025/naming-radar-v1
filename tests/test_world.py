@@ -219,3 +219,153 @@ def test_finished_jobs_are_swept_after_the_ttl(monkeypatch):
     assert jid not in webapp.JOBS
     from pathlib import Path
     assert not Path(path).exists()
+
+
+def test_a_pasted_key_is_tried_before_the_servers_own_keys(monkeypatch):
+    from naming_radar import webapp
+    monkeypatch.setenv("GEMINI_API_KEY", "server-gemini")
+    c = webapp._client_from({"ai_provider": "groq", "ai_key": "gsk_mine"})
+    assert [p.id for p in c.usable()][:2] == ["groq", "gemini"]
+    assert c.key_for(webapp.llm.PROVIDERS["groq"]) == "gsk_mine"
+    d = webapp._client_from({})                       # nothing pasted: the server's order, its own key
+    assert [p.id for p in d.usable()][0] == "gemini"
+    e = webapp._client_from({"ai_provider": "gemini", "ai_key": "gemini-mine"})
+    assert e.key_for(webapp.llm.PROVIDERS["gemini"]) == "gemini-mine"
+
+
+def test_relevance_patterns_keep_domain_headlines_and_drop_the_rest():
+    from naming_radar import config
+    rx = lambda d: config.relevance_re(*config.resolve_domain(d))      # noqa: E731
+    phones = rx("new phones")
+    for good in ["Samsung unveils Galaxy S27 with a new foldable brand", "Xiaomi to enter US market with new sub-brand",
+                 "Nothing launches CMF as an independent phone brand", "Honor spins off its handset unit"]:
+        assert phones.search(good), good
+    for bad in ["Tiger Woods dealt another blow in trademark lawsuit", "THE HOME DEPOT NAMES NEW CEO", "Twitch names new CEO",
+                "OpenAI appoints chief marketing officer", "The event is every Friday"]:
+        assert not phones.search(bad), bad
+    assert rx("pharma").search("Roche to acquire drugmaker Progentos") and not rx("pharma").search("Home Depot names new CEO")
+    assert not rx("automobile").search("An event every day") and rx("automobile").search("Honda names the new SUV")
+    custom = rx("solar panels")
+    assert custom.search("Solar panel maker rebrands") and not custom.search("Tiger Woods")
+
+
+def test_pipeline_drops_off_domain_search_results_and_reports_them(monkeypatch):
+    from naming_radar import search
+    off = art("Tiger Woods dealt another blow in trademark lawsuit with a new brand name")
+    on = art("Veltrax completes carve-out of its smartphone unit and will operate under a new name")
+    trade = art("Quiet brand news from a phone trade site", url="https://trade.test/x")
+    trade.extra["channel"] = "trade press"
+    monkeypatch.setattr(search, "run", lambda plan, **kw: ([off, on, trade], [], []))
+    for strict, kept in ((True, 2), (False, 3)):
+        opps, log, by_url = pipeline.run("new phones", days=60, today=TODAY, fetch_text=False, name_check=False,
+                                         covered_path=None, master_log=None, strict_domain=strict)
+        assert log.counts["in_domain"] == kept
+    assert log.counts["off_domain_headlines_dropped"] == 0
+    opps, log, _ = pipeline.run("new phones", days=60, today=TODAY, fetch_text=False, name_check=False, covered_path=None, master_log=None)
+    assert log.counts["off_domain_headlines_dropped"] == 1 and "Tiger Woods" in log.dropped_examples[0]
+    assert "Tiger Woods" not in " ".join(by_url)
+
+
+def test_phone_plan_uses_phone_words_everywhere():
+    p = plan("english", "phones")
+    assert len(p) > 40
+    news = [q for q in p if q.channel == "news" and q.angle != "profile"]
+    assert all(("smartphone" in q.text or "phone" in q.text or "handset" in q.text or "foldable" in q.text or "OEM" in q.text) for q in news)
+
+
+def test_triage_stops_after_three_failures_in_a_row():
+    from naming_radar import triage
+    from naming_radar.model import Opportunity
+
+    class Dead:
+        notes = ["gemini: ReadTimeout"]
+
+        def label(self):
+            return "x"
+    calls = {"n": 0}
+    monkey = triage.judge
+    triage.judge = lambda o, ind, c: (calls.__setitem__("n", calls["n"] + 1) or None)
+    try:
+        opps = [Opportunity(key=str(i), company=f"Co{i}", company_conf="high", domain="phones", call="Pursue") for i in range(10)]
+        kept, out, notes = triage.run(opps, "phones", Dead())
+    finally:
+        triage.judge = monkey
+    assert calls["n"] == 3 and len(kept) == 10 and not out
+    assert any("stopped after 3" in n for n in notes)
+
+
+def test_web_form_can_ask_for_research_only_rows():
+    from naming_radar import webapp
+    _, kw, _ = webapp._find_prepare({"domain": "new phones", "keep_ro": "on"})
+    assert kw["keep_research_only"] is True
+    _, kw2, _ = webapp._find_prepare({"domain": "new phones"})
+    assert "keep_research_only" not in kw2
+
+
+# ---- the name check must read only articles and sentences about THIS company (a false "name announced" dropped 3 of 4 companies)
+PARALLELLE = Article(title="How the founders behind Parallelle rebranded to Afform", url="https://inc.test/p", published=datetime(2026, 12, 11),
+                     summary="They explain the new name, domain cutovers and new launches. How the founders behind Parallelle rebranded to Afform.")
+
+
+def test_phrase_ignores_filler_words():
+    from naming_radar import namecheck as nc
+    assert nc.phrase("WIM EX and WIM EX PRO") == ["wim", "ex"]
+    assert nc.phrase("THE HOME DEPOT") == ["home", "depot"]
+    assert nc.phrase("Care New England") == ["care", "new", "england"]
+    assert nc.phrase("Veltrax Therapeutics") == ["veltrax"]
+    assert nc.phrase("Bombardier + MHI Canada Aerospace") == ["bombardier"]
+
+
+def test_an_unrelated_rebrand_story_does_not_screen_a_company_out():
+    from naming_radar import namecheck as nc
+    for co in ["WIM EX and WIM EX PRO", "Care New England", "THE HOME DEPOT", "Angel"]:
+        r = nc.read(co, [PARALLELLE])
+        assert r.status == "clear" and r.seen == 0, co
+
+
+def test_a_real_announcement_about_the_company_still_screens_it_out():
+    from naming_radar import namecheck as nc
+    real = Article(title="Care New England rebrands as Brown Health Partners", url="https://e.test/r", published=datetime(2026, 12, 9))
+    assert nc.read("Care New England", [PARALLELLE, real]).status == "chosen"
+    assert nc.mentions("Veltrax's new plant", ["veltrax"]) and nc.mentions("Veltrax-led deal", ["veltrax"])
+    assert not nc.mentions("Veltraxon opens a plant", ["veltrax"])
+
+
+def test_research_does_not_collect_facts_about_other_things_with_the_same_word():
+    from naming_radar import research
+    from naming_radar.model import Opportunity
+    o = Opportunity(key="angel", company="Angel", company_conf="low", domain="phones")
+    junk = [Article(title="Angel City FC announces Dario Vidosic as new head coach", url="https://e.test/a", published=datetime(2026, 12, 7), tier="news"),
+            Article(title="Jennifer Lopez announces Space Angel European tour", url="https://e.test/b", published=datetime(2026, 12, 7), tier="news")]
+    brief = research.gather(o, date(2026, 12, 11), searcher=lambda q, d: junk, fetch=False)
+    assert not [f for f in brief.facts if f.origin == "research"]
+
+
+def test_draft_stage_uses_the_same_name_check_as_the_excel_stage(monkeypatch):
+    """One rule, one set of searches: a company that was clear when the Excel was made is clear when drafting (same day)."""
+    from naming_radar import namecheck, research
+    from naming_radar.model import Opportunity
+    asked = []
+
+    def searcher(q, days):
+        asked.append(q)
+        return [PARALLELLE]
+    o = Opportunity(key="c", company="Care New England", company_conf="high", domain="phones")
+    excel_side = namecheck.check("Care New England", searcher=searcher)
+    n_excel = list(asked)
+    asked.clear()
+    brief = research.gather(o, date(2026, 12, 11), searcher=searcher, fetch=False)
+    assert excel_side.status == brief.name.status == "clear"
+    assert set(n_excel) <= set(asked)            # the Word step ran every search the Excel step ran
+
+
+def test_rows_beyond_the_name_check_limit_are_marked_not_silently_unchecked(monkeypatch):
+    from naming_radar import search
+    arts = [art(f"Veltrax{i} completes carve-out of its smartphone unit and will operate under a new name") for i in range(4)]
+    monkeypatch.setattr(search, "run", lambda plan, **kw: (arts, [], []))
+    calls = []
+    opps, log, _ = pipeline.run("new phones", days=60, today=TODAY, fetch_text=False, name_check=True, max_name_checks=1,
+                                name_search=lambda q, d: calls.append(q) or [], covered_path=None, master_log=None, keep_research_only=True)
+    states = [o.checks.get("Name check (search)", ("", ""))[1] for o in opps]
+    assert len(opps) >= 2 and sum("Not run" in s for s in states) == len(opps) - 1
+    assert all("Name check (search)" in o.checks for o in opps)

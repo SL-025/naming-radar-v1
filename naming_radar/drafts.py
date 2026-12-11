@@ -1,4 +1,4 @@
-"""Build the Word outreach file: tables at the top, outreach emails at the bottom of each company block."""
+"""Build the Word outreach file: a companies table at the top, then for each company a few checked facts and every email."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -158,23 +158,22 @@ def plan_company(a: Approved, *, sender: str, start: date, today: date, client=N
     return pl
 
 
-def _count_line(row: dict, eoy: bool) -> str:
-    n = row["words"]
-    base = f"{n} words, excluding salutation and sign-off."
-    if eoy:
-        base += " End of Year Outreach version: the 120-word limit does not apply."
-    if row.get("holiday"):
-        base += " Holiday week: confirm before sending."
-    return base
+def _problems(row: dict) -> list[tuple[str, str]]:
+    """Automatic-check results worth showing. The bracketed-placeholder reminder is said once at the top of the file."""
+    return [(lv, m) for lv, m in row["lint"] if not (lv == "check" and "bracketed placeholder" in m)]
 
 
 def _email_set(doc, rows, label_prefix, eoy):
     for e in rows:
         n = {0: 1, 5: 2, 12: 3}[e["day"]]
-        _email_box(doc, f"{label_prefix} {n}, Day {e['day']} ({schedule.fmt(e['when'])})", e["subject"], e["body"])
-        probs = e["lint"]
-        _para(doc, _count_line(e, eoy) + (" " + lint.summarize(probs) if probs else ""), size=8.5, italic=True,
-              color=("C00000" if any(lv == "fix" for lv, _ in probs) else "595959"), after=6)
+        _email_box(doc, f"{label_prefix} {n}, Day {e['day']} ({schedule.fmt(e['when'])})" + ("  [End of Year version]" if eoy else ""),
+                   e["subject"], e["body"])
+        notes = [m for _, m in _problems(e)]
+        if e.get("holiday"):
+            notes.append("holiday week: confirm before sending")
+        if notes:
+            _para(doc, "Check: " + "; ".join(notes), size=8.5, italic=True,
+                  color=("C00000" if any(lv == "fix" for lv, _ in _problems(e)) else "595959"), after=4)
 
 
 def write(approved: list[Approved], path: str | Path, *, sender: str, start: date, domain: str,
@@ -204,189 +203,82 @@ def write(approved: list[Approved], path: str | Path, *, sender: str, start: dat
     st.font.name = FONT
     st.font.size = Pt(10)
 
-    # 1. title and byline
-    _para(doc, f"Outreach emails: {domain}" + (" (includes End of Year Outreach)" if any(p.a.eoy for p in plans) else ""), bold=True, size=18, after=2)
-    _para(doc, f"{today.isoformat()}. Public sources only. No email addresses or LinkedIn profiles were looked up.",
-          italic=True, size=9.5, color="595959", after=4)
+    # 1. title
+    _para(doc, f"Outreach emails: {domain}", bold=True, size=18, after=2)
+    _para(doc, f"{today.isoformat()}. Public sources only; no email addresses or LinkedIn pages were looked up. Before sending: confirm each "
+               "person's title on the company site and complete every [bracketed] placeholder.", italic=True, size=9.5, color="595959", after=4)
     if synthetic:
         _para(doc, "SYNTHETIC TEST DATA: the companies, people and events below are invented to test the tool. Do not send anything from this file.",
               bold=True, size=11, color="C00000", after=6)
 
-    # 2. the result in short
-    live_plans = [p for p in plans if not p.dropped]
-    dropped = [p for p in plans if p.dropped]
-    _para(doc, "The result in short", bold=True, size=13, after=3)
-    n_pursue = sum(1 for p in live_plans if p.a.opp.call.startswith("Pursue"))
-    short = (f"{len(live_plans)} compan{'y' if len(live_plans) == 1 else 'ies'} drafted"
-             + (f" against {requested} requested. The list was not padded." if requested else ".")
-             + f" {n_pursue} pass every gate; {len(live_plans) - n_pursue} were approved over a hold or an open gate and say so below.")
-    if dropped:
-        short += f" {len(dropped)} dropped on today's name check (a name now looks announced): " + ", ".join(emails.short_company(p.a.opp) for p in dropped) + "."
-    _para(doc, short, size=10, after=3)
-    ai_labels = sorted({p.personal.provider for p in plans if p.ai_used and p.personal.provider})
-    if ai_labels:
-        _para(doc, "Wording help: " + "; ".join(ai_labels) + ". The model could only reword facts from the research bank; every sentence it wrote "
-                   "was checked by code for numbers, names, quotes and attribution, and anything that failed was replaced by the plain template wording.",
-              size=9, italic=True, color="595959", after=3)
-    else:
-        _para(doc, "Wording: plain templates built from verified facts (no AI used).", size=9, italic=True, color="595959", after=3)
-    _para(doc, f"Rules: under {stories.MAX_WORDS} words (body only), one story per email, our team (never \"I named\"), their news first, one small ask. "
-               f"Your first {stories.FIRST_SENDS_NEED_APPROVAL} sends go to {stories.APPROVERS}; anything with a new claim does too.", size=9, after=6)
-
-    # 3. at a glance
-    _para(doc, "At a glance", bold=True, size=13, after=3)
+    # 2. the companies, one row each
+    _para(doc, "Companies", bold=True, size=13, after=3)
     rows = []
     for i, p in enumerate(plans, 1):
-        o = p.a.opp
-        verdict = ("DROP: name now announced" if p.dropped else o.call + ("\n(approved over hold)" if p.a.over_hold else ""))
-        why = (o.why_hold or config.MOMENTS[o.primary_moment]["label"])
-        rows.append([str(i), emails.short_company(o), verdict, f"{o.total}/30", why, "" if p.dropped else schedule.fmt(p.day0)])
-    _table(doc, ["#", "Company", "Verdict", "Score /30", "Why", "Day 0"], rows, [0.3, 1.6, 1.5, 0.6, 2.2, 1.0], size=8.5)
-    _para(doc, "", after=4)
-    doc.add_page_break()
+        o, c = p.a.opp, p.a.opp.contact
+        person = ((c.name or "[to confirm]") + (f", {c.role}" if c.role else ""))
+        if p.dropped:
+            nm = p.brief.name
+            note = "No email: a name looks announced. " + (f"“{nm.evidence[:110]}” {nm.url}" if nm and nm.evidence else p.dropped[:160])
+            rows.append([str(i), emails.short_company(o), person, "-", "none", note])
+            continue
+        note = "Passed every check" if o.call.startswith("Pursue") else (o.call + (": " + o.why_hold[:120] if o.why_hold else "") + " (approved by you)")
+        rows.append([str(i), emails.short_company(o), person, schedule.fmt(p.day0), "End of Year" if p.a.eoy else "Standard", note])
+    _table(doc, ["#", "Company", "Person to contact", "Day 0", "Emails", "Note"], rows, [0.3, 1.4, 1.6, 0.9, 0.8, 1.9], size=8.5)
+    _para(doc, "", after=2)
+    live_plans = [p for p in plans if not p.dropped]
+    if not live_plans:
+        _para(doc, "No emails were written: every approved company failed today's name check.", bold=True, size=10.5, color="C00000")
 
-    # 4. one block per company
+    # 3. one block per company: a few checked facts, then every email
     for i, p in enumerate(plans, 1):
-        a, o = p.a, p.a.opp
-        mom = config.MOMENTS[o.primary_moment]
+        if p.dropped:
+            continue
+        a, o, c = p.a, p.a.opp, p.a.opp.contact
+        doc.add_page_break()
         h = doc.add_heading(f"{i}. {emails.short_company(o)}", level=1)
         for r in h.runs:
             r.font.name = FONT
             r.font.color.rgb = RGBColor(0x1F, 0x38, 0x64)
-        sel = emails.choose(o)
-        ex = o.example
-        if sel["lead"]:
-            story_txt = f"{sel['lead'].display} leads ({sel['lead'].category}). Why: {sel['why']}."
-        elif sel["mode"] == "example":
-            story_txt = f"{sel['example'].get('name', '').split(' (')[0]} leads (from the examples workbook). Permission from Kim needed."
-        else:
-            story_txt = "Nothing fit: no case study line is used."
-        if sel["backup"]:
-            story_txt += f" Day 5: {sel['backup'].display}. Backup leads with {sel['backup'].display}."
-        pex = (f"{ex['name']} for {ex['client']} (fit {ex['fit']}, level {ex['level']}). {ex.get('caution', '')}" if ex else "None similar in the workbook. Not forced.")
-        c = o.contact
-        primary = ((c.name or "[to confirm]") + (f", {c.role}" if c.role else "") +
-                   (f"\nSource: {c.source_url}" if c.source_url else "") + "\nEmail and LinkedIn: not looked up. Confirm on the company site." +
-                   (f"\nPlaybook: new CEO or CMO, wait until {o.earliest_outreach.isoformat()}." if o.earliest_outreach else ""))
         backup_role = o.backup_roles[1] if len(o.backup_roles) > 1 else (o.backup_roles[0] if o.backup_roles else "a different function")
-        gate = "\n".join(f"{v[0].upper()}: {k}: {v[1]}" for k, v in o.checks.items() if not k.startswith("_") and v[0] != "pass") or "All gates passed."
-        trows = [["What it is", f"{o.company}. {mom['label']}."],
-                 ["What needs a name", o.product or "(not named: confirm)"],
-                 ["Primary", primary],
-                 ["Backup", f"{backup_role} (no one else named in the sources). Email and LinkedIn: not looked up.\nConfirm on the company leadership page: {confirm_link(o.company, backup_role)}"],
-                 ["Playbook gate", gate],
-                 ["Timing risk", (o.timing_risk or "") + "\nSend-day check: " + (o.same_day_check or "")],
-                 ["Score", f"{o.total}/30. " + "; ".join(f"{k} {v[0]}" for k, v in o.scores.items())],
-                 ["Past examples used", story_txt + "\nWorkbook example: " + pex]]
-        if o.lift_condition and o.call not in ("Pursue", "Pursue + flag to leadership"):
-            trows.append(["What lifts the hold", o.lift_condition])
-        if a.eoy:
-            trows.append(["Version", "End of Year Outreach (EOY = Yes in your workbook): budget message in every email, 120-word limit does not apply."])
-        if a.warnings:
-            trows.append(["Warnings", "\n".join(a.warnings)])
-        if a.notes:
-            trows.append(["Your notes", a.notes])
-        t = doc.add_table(rows=0, cols=2)
-        t.style = "Table Grid"
-        for k, v in trows:
-            cells = t.add_row().cells
-            _cell_text(cells[0], k, bold=True, size=9)
-            _shade(cells[0], "DDEBF7")
-            _cell_text(cells[1], v, size=9, color="C00000" if k == "Warnings" else None)
-            cells[0].width, cells[1].width = Inches(1.3), Inches(5.6)
-        t.autofit = False
-        t.columns[0].width, t.columns[1].width = Inches(1.3), Inches(5.6)
-        _para(doc, "", after=2)
+        _para(doc, f"Reach: {c.name or '[to confirm]'}" + (f", {c.role}" if c.role else "") +
+                   f". Backup contact (only after Day 12 with no reply): {backup_role}." +
+                   (" End of Year version: a budget message in every email, no 120-word limit." if a.eoy else ""), size=9.5, after=3)
+        if o.earliest_outreach:
+            _para(doc, f"New leader: wait until {o.earliest_outreach.isoformat()} before the first email.", size=9.5, bold=True, color="C00000", after=3)
+        for w in a.warnings:
+            if "No named person" not in w:
+                _para(doc, w, size=9, italic=True, color="C00000", after=2)
 
-        # what I checked
-        _para(doc, "What I checked", bold=True, size=11, after=2)
-        for f in p.brief.facts:
+        # the facts the emails stand on (verified quotes, with their sources)
+        _para(doc, "Facts checked", bold=True, size=11, after=2)
+        for f in p.brief.facts[:3]:
             b = doc.add_paragraph(style="List Bullet")
             b.paragraph_format.space_after = Pt(1)
-            _run(b, f"F{f.id}: ", bold=True, size=9)
             _run(b, f"“{f.text}” ", size=9)
-            _run(b, f"{f.publisher or 'source'}, {f.when()} ({'company statement' if f.statement else 'report'}, {'stage 1' if f.origin == 'signal' else 'found today'}). {f.url}", size=8.5, color="595959")
+            _run(b, f"{f.publisher or 'source'}, {f.when()} ({'company statement' if f.statement else 'report'}). {f.url}", size=8.5, color="595959")
         nm = p.brief.name
         if nm:
             b = doc.add_paragraph(style="List Bullet")
-            _run(b, "Name check today: " + nm.detail(), size=9, bold=(nm.status == "chosen"), color="C00000" if nm.status == "chosen" else None)
-        b = doc.add_paragraph(style="List Bullet")
-        _run(b, "Not verified: " + (o.not_verified or "nothing outstanding") + ".", size=9, italic=True)
-        for n in p.brief.notes + p.notes + p.personal.notes:
-            b = doc.add_paragraph(style="List Bullet")
-            _run(b, n, size=8.5, italic=True, color="595959")
+            _run(b, "Name check today: " + ("no announced name found." if nm.status == "clear" else
+                                            "the search could not run, so check the company news page by hand."), size=9)
         if p.personal.summary:
-            _para(doc, "Research summary (AI, each line tied to a fact)", bold=True, size=9.5, after=1)
-            for sm in p.personal.summary:
+            for sm in p.personal.summary[:2]:
                 b = doc.add_paragraph(style="List Bullet")
-                _run(b, f"{sm['text']} (F{sm['fact']})" if str(sm.get("fact", "")).isdigit() else sm["text"], size=9)
-        if p.dropped:
-            _para(doc, "DROPPED: " + p.dropped + " Do not send. Tell the team.", bold=True, size=10.5, color="C00000", after=6)
-            if i < len(plans):
-                doc.add_page_break()
-            continue
+                _run(b, sm["text"], size=9)
 
-        # primary emails
         _para(doc, "Primary emails", bold=True, size=11, after=2)
         _email_set(doc, p.primary, "Email", a.eoy)
         if p.personal.subjects:
-            _para(doc, "Other subject lines (checked): " + " | ".join(p.personal.subjects), size=8.5, italic=True, color="595959", after=3)
+            _para(doc, "Other subject lines: " + " | ".join(p.personal.subjects), size=8.5, italic=True, color="595959", after=3)
         if p.personal.critique:
             _para(doc, "Skeptical reader (AI, advisory): " + " ".join(p.personal.critique), size=8.5, italic=True, color="7F6000", after=4)
 
-        # backup emails
         _para(doc, "Backup emails", bold=True, size=11, after=2)
-        _para(doc, f"Send: only if the primary has not replied after Day 12 ({schedule.fmt(p.primary[2]['when'])}), or the primary address bounces. "
-                   f"Backup Day 0 is {schedule.fmt(p.backup_day0)}, never on a primary send day. Send to: {backup_role} (name to be confirmed).", size=9, after=2)
-        first_story = (p.primary[0]["story"] or "none")
-        _para(doc, f"Why it differs: a different person ({backup_role}), a different lead story (primary: {first_story}; backup: {p.backup[0]['story'] or 'none'}), "
-                   f"and a different hook ({p.primary[0]['hook']} for the primary, {p.backup[0]['hook']} for the backup).", size=9, italic=True, after=3)
+        _para(doc, f"Send only if the primary has not replied after Day 12 ({schedule.fmt(p.primary[2]['when'])}). To: {backup_role} "
+                   f"(name to be confirmed). Starts {schedule.fmt(p.backup_day0)}.", size=9, after=2)
         _email_set(doc, p.backup, "Backup email", a.eoy)
-        if i < len(plans):
-            doc.add_page_break()
 
-    # 5. not recommended
-    doc.add_page_break()
-    _para(doc, "Not recommended, and why", bold=True, size=13, after=3)
-    nr = list(not_recommended or [])
-    nr += [(emails.short_company(p.a.opp), "", "Name now announced on the send-day check: " + p.dropped) for p in dropped]
-    if nr:
-        _table(doc, ["Company", "Newest news (date, days old)", "Reason"], [[c, n, r] for c, n, r in nr], [1.8, 1.6, 3.5], size=8.5)
-    else:
-        _para(doc, "Nothing was screened out in this workbook.", size=9.5)
-    _para(doc, "", after=4)
-
-    # 6. before you send
-    _para(doc, "Before you send", bold=True, size=13, after=3)
-    items = ["Conflict check is pending until Kim confirms the conflicts list.",
-             "Past examples need client permission from Kim before they are cited (Playbook rule).",
-             f"The first {stories.FIRST_SENDS_NEED_APPROVAL} sends are approved by Bill or Kim, and so is any email with a new claim.",
-             "Same-day check on every send day: search \"<company> new name\" and \"<company> rebrand\", read the company news page, confirm the deal status. If the name is out, drop the company.",
-             "Confirm each person's title on the company site. Titles from press coverage are not verified. Email and LinkedIn were not looked up.",
-             "If Day 12 falls in the last week of December, it is a holiday week: confirm before sending.",
-             "Backups go out only after the primary sequence ends, on a different day, to a different person.",
-             "Banned words and dashes were checked in all emails by code. Word counts exclude the salutation and sign-off."]
-    items += [i for i in CHECK_LIST_FOR_SEND[:0]]
-    for item in items:
-        pp = doc.add_paragraph(style="List Bullet")
-        pp.paragraph_format.space_after = Pt(1)
-        _run(pp, item, size=9)
-
-    # send log
-    _para(doc, "", after=4)
-    _para(doc, "Send log (prospect, date, story used, sources)", bold=True, size=13, after=3)
-    lrows = []
-    for i, p in enumerate(plans, 1):
-        if p.dropped:
-            continue
-        srcs = "\n".join(sorted({f.url for f in p.brief.facts})[:3])
-        story = p.primary[0]["story"] or "none"
-        if p.primary[1]["story"]:
-            story += f" (Day 5: {p.primary[1]['story']})"
-        lrows.append([str(i), emails.short_company(p.a.opp), story, srcs, "", "", "", ""])
-    if lrows:
-        _table(doc, ["#", "Company", "Story used", "Sources", "Day 0 sent", "Day 5 sent", "Day 12 sent", "Approved by"], lrows,
-               [0.3, 1.1, 1.0, 2.0, 0.6, 0.6, 0.6, 0.7], size=8)
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
     doc.save(out)

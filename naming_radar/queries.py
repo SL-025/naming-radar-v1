@@ -53,7 +53,7 @@ EVENT_PHRASES: dict[str, list[str]] = {
 INDUSTRY_TERMS: dict[str, list[str]] = {
     "automobile": ["automaker OR \"auto supplier\"", "EV OR truck maker", "automotive joint venture"],
     "tech": ["software OR AI", "device maker OR \"consumer electronics\"", "semiconductor OR platform"],
-    "phones": ["smartphone OR handset", "phone maker"],
+    "phones": ["smartphone OR handset", '"phone maker" OR "phone brand" OR OEM', 'foldable OR "mobile phone" OR "flip phone"'],
     "medical": ["\"medical device\" OR medtech", "hospital OR \"health system\"", "\"private equity\" medical"],
     "pharma": ["pharmaceutical OR biotech", "drug OR therapeutics", "\"life sciences\""],
     "hospitality": ["hotel OR resort", "airline OR travel", "\"loyalty program\" OR cruise"],
@@ -87,7 +87,7 @@ def build(domain_key: str, domain_input: str, today: date, *, max_queries: int =
             seen.add(t.lower())
             plan.append(Query(angle, t))
 
-    for q in (profile_queries or [])[:4]:
+    for q in (profile_queries or [])[:6]:
         add("profile", q)
     terms = INDUSTRY_TERMS.get(domain_key) or [f'"{domain_input.strip()}"']
     queues = {angle: [_fill(p, today) for p in phrases] for angle, phrases in EVENT_PHRASES.items()}

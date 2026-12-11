@@ -166,6 +166,7 @@ PAGE = r"""<!doctype html>
         <p class="hint">Local-language hits are never scored: they go to a "Worldwide leads" sheet with a translate link, unverified, for a person to read. Online runs stop searching after about 2 minutes; the Run log says how many searches ran.</p>
         <label for="requested">How many do you want? (a target, the list is never padded)</label>
         <input id="requested" name="requested" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="2" placeholder="optional, e.g. 5">
+        <label class="toggle"><input type="checkbox" id="roFind" name="keep_ro"><span class="sw"></span>Also list companies with only one kind of signal (research only, more rows to read)</label>
         <label class="toggle"><input type="checkbox" id="aiFind" name="ai"><span class="sw"></span>Double-check each candidate with a free AI model (can only set a row aside on a quote)</label>
         <label class="toggle"><input type="checkbox" id="sample" name="sample"><span class="sw"></span>Use synthetic sample data (fake companies, no internet needed)</label>
         <button class="btn" id="findBtn" type="submit">Create the Excel</button>
@@ -188,14 +189,14 @@ PAGE = r"""<!doctype html>
           <p class="hint">The model only rewords verified facts. Code checks every number, name and quote, and falls back to the plain template if anything is off. No contact names or emails are ever sent to it.</p>
           <div class="row2">
             <select id="ai_provider" name="ai_provider" aria-label="Free AI provider">
-              <option value="">No key: use the free public model</option>
+              <option value="">Use the server's default (no key needed)</option>
               <option value="gemini">Google Gemini (free key)</option>
               <option value="groq">Groq (free key)</option>
               <option value="openrouter">OpenRouter (free key)</option>
               <option value="mistral">Mistral (free key)</option>
               <option value="cerebras">Cerebras (free key)</option>
             </select>
-            <input id="ai_key" name="ai_key" type="password" autocomplete="off" maxlength="300" placeholder="paste your free key (optional)">
+            <input id="ai_key" name="ai_key" type="password" autocomplete="off" maxlength="300" placeholder="or paste your own free key (optional)">
           </div>
           <p class="hint">A key you paste is used for this request only. It is never saved or logged. Free keys: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Gemini</a>, <a href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq</a>, <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">OpenRouter</a>.</p>
         </div>

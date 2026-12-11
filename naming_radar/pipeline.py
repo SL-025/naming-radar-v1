@@ -38,6 +38,7 @@ class RunLog:
     screened: list = field(default_factory=list)       # [Screened]; research files may still give (company, why, url) tuples
     searches: list = field(default_factory=list)       # [search.SearchRow]: every search that ran
     plan_topics: str = ""
+    dropped_examples: list = field(default_factory=list)   # a few off-domain headlines that were dropped, for the Run log
     scope: str = "us"                                   # us | english | world (regions.py)
     leads: list = field(default_factory=list)           # worldwide leads in other languages: unverified, for a person to read
     days: int = config.FRESH_DAYS
@@ -189,7 +190,7 @@ def run(domain: str, *, days: int = config.FRESH_DAYS, today: date | None = None
         max_queries: int = 24, use_bing: bool = True, covered_path: str | None = None, master_log: str | None = None,
         include_covered: bool = False, name_check: bool | None = None, max_name_checks: int = 20, requested: int = 0,
         fetch_workers: int = 6, name_search=None, keep_research_only: bool | None = None, triage_client=None,
-        scope: str = "us", budget_seconds: float | None = None, progress=None
+        scope: str = "us", budget_seconds: float | None = None, progress=None, strict_domain: bool = True
         ) -> tuple[list[Opportunity], RunLog, dict[str, Article]]:
     today = today or date.today()
     dkey, prof = config.resolve_domain(domain)
@@ -213,7 +214,20 @@ def run(domain: str, *, days: int = config.FRESH_DAYS, today: date | None = None
     kw = prof["keywords"]
     # Google News / GDELT results already come from domain-specific queries, so they are trusted here
     # (headlines rarely contain the domain word) and re-checked against the full text after fetching.
-    arts = [a for a in arts if a.source in ("google_news", "bing_news", "gdelt", "web_research") or _domain_filter(a, kw)]
+    # Search engines match loosely, so a headline must also be about the domain (config.RELEVANCE). Results asked for from the
+    # domain's own trade publishers pass; other sources (wire feeds, filings) keep the keyword test.
+    rx = config.relevance_re(dkey, prof) if strict_domain else None
+    searched = ("google_news", "bing_news", "gdelt", "web_research")
+    off, kept = [], []
+    for a in arts:
+        if a.source in searched:
+            ok = rx is None or a.extra.get("channel") == "trade press" or bool(rx.search(a.haystack)) or not strict_domain
+        else:
+            ok = _domain_filter(a, kw) if rx is None else (bool(rx.search(a.haystack)) or _domain_filter(a, kw) and a.tier in ("primary", "wire"))
+        (kept if ok else off).append(a)
+    arts = kept
+    log.counts["off_domain_headlines_dropped"] = len(off)
+    log.dropped_examples = [a.title[:90] for a in off[:8]]
     log.counts["in_domain"] = len(arts)
 
     # open the pages that look like a naming moment (title/summary pre-screen) up to max_fetch
@@ -233,7 +247,7 @@ def run(domain: str, *, days: int = config.FRESH_DAYS, today: date | None = None
     # drift check: a trusted-by-query article whose full text never mentions the domain is dropped
     before = len(cand)
     cand = [a for a in cand if a.text_level != "full" or a.source not in ("google_news", "bing_news", "gdelt")
-            or _domain_filter(a, kw) or not kw]
+            or (rx.search(a.haystack) if rx is not None else (_domain_filter(a, kw) or not kw))]
     log.counts["dropped_off_domain_after_fetch"] = before - len(cand)
     log.counts["full_text"] = sum(1 for a in cand if a.text_level == "full")
 
@@ -351,7 +365,11 @@ def run(domain: str, *, days: int = config.FRESH_DAYS, today: date | None = None
     do_check = (not offline_path) if name_check is None else name_check
     if do_check:
         _tell(progress, "Checking that no name is already chosen", 0, 0)
-        cands = sorted((o for o in opps if o.call != "Research only"), key=lambda o: -o.total)[:max_name_checks]
+        ranked = sorted((o for o in opps if o.call != "Research only"), key=lambda o: -o.total)
+        cands = ranked[:max_name_checks]
+        for o in ranked[max_name_checks:]:        # never leave a row silently unchecked
+            o.checks["Name check (search)"] = ("check", f"Not run: only the top {max_name_checks} rows are checked in this run. "
+                                                        "Search \"<company> new name\" yourself before approving, or run again with a higher limit.")
         results = namecheck.check_many([o.company for o in cands], days=max(days, 90), searcher=name_search)
         log.counts["name_checks_run"] = len(cands)
         drop = set()

@@ -79,17 +79,24 @@ def apply(o: Opportunity, t: Triage, provider: str) -> str | None:
 def run(opps: list[Opportunity], industry: str, client, *, max_rows: int = 30) -> tuple[list[Opportunity], list[tuple[Opportunity, str]], list[str]]:
     """Triage the strongest rows. Returns (kept, [(set-aside row, reason)], notes)."""
     kept, out, notes = [], [], []
-    done = 0
+    done = misses = 0
     for o in opps:
         if o.call == "Research only" or done >= max_rows:
+            kept.append(o)
+            continue
+        if misses >= 3:            # the model keeps failing: stop waiting on it (each try can take a minute) and keep the rest as they are
             kept.append(o)
             continue
         done += 1
         t = judge(o, industry, client)
         if t is None:
+            misses += 1
             notes.append(f"AI triage skipped for {o.company}: the model did not answer ({'; '.join(getattr(client, 'notes', [])[-1:]) or 'no reason given'})")
+            if misses >= 3:
+                notes.append("AI triage stopped after 3 failed tries in a row; the remaining rows were not triaged (nothing was set aside).")
             kept.append(o)
             continue
+        misses = 0
         why = apply(o, t, client.label())
         if why:
             out.append((o, why))
