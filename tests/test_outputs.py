@@ -249,3 +249,51 @@ def test_eoy_column_alone_does_not_approve_or_change_other_rows(xlsx):
     _add_eoy_column(xlsx, {ids_for(xlsx, "Pelagic")[0]: "Yes"})      # EOY=Yes on a row that is not approved
     ap, _, _ = approvals.read_approved(xlsx)
     assert [a.opp.company for a in ap] == ["Veltrax Therapeutics"] and ap[0].eoy is False
+
+
+def _rewrite_ids(p, fn):
+    wb = load_workbook(p)
+    ws = wb["Opportunities"]
+    rows = [r for r in range(5, ws.max_row + 1) if ws.cell(r, 1).value]
+    for k, r in enumerate(rows, 1):
+        ws.cell(r, 1).value = fn(k, ws.cell(r, 1).value)
+    wb.save(p)
+
+
+def test_approvals_survive_a_renumbered_hash_column(xlsx):
+    approve(xlsx, ids_for(xlsx, "Veltrax") + ids_for(xlsx, "Pelagic"))
+    _rewrite_ids(xlsx, lambda k, old: k)                                   # PHO-001 became 1, 2, 3 ...
+    ap, _, problems = approvals.read_approved(xlsx)
+    assert sorted(a.opp.company.split()[0] for a in ap) == ["Pelagic", "Veltrax"] and not problems
+    assert all(any("# cell was changed" in w for w in a.warnings) for a in ap)
+
+
+def test_approvals_survive_blank_or_retyped_ids_and_sorted_rows(xlsx):
+    approve(xlsx, ids_for(xlsx, "Veltrax"))
+    _rewrite_ids(xlsx, lambda k, old: None if k % 2 else "x")             # lost or retyped
+    ap, _, problems = approvals.read_approved(xlsx)
+    assert [a.opp.company for a in ap] == ["Veltrax Therapeutics"]
+    # rows sorted in Excel: the company name still finds the record
+    wb = load_workbook(xlsx)
+    ws = wb["Opportunities"]
+    rows = [r for r in range(5, ws.max_row + 1) if ws.cell(r, 1).value or ws.cell(r, 6).value]
+    vals = [[ws.cell(r, c).value for c in range(1, 7)] for r in rows][::-1]
+    for r, v in zip(rows, vals):
+        for c, x in enumerate(v, 1):
+            ws.cell(r, c).value = x
+    wb.save(xlsx)
+    ap, _, _ = approvals.read_approved(xlsx)
+    assert [a.opp.company for a in ap] == ["Veltrax Therapeutics"]
+
+
+def test_unmatchable_yes_rows_get_a_clear_message_not_nothing_to_draft(xlsx):
+    approve(xlsx, ids_for(xlsx, "Veltrax"))
+    wb = load_workbook(xlsx)
+    ws = wb["Opportunities"]
+    for r in range(5, ws.max_row + 1):
+        if ws.cell(r, 1).value:
+            ws.cell(r, 1).value = "zz"
+            ws.cell(r, 6).value = "Something else entirely"
+    wb.save(xlsx)
+    ap, _, problems = approvals.read_approved(xlsx)
+    assert ap == [] and len(problems) == 1 and "could not be matched" in problems[0] and "Nothing to draft" not in problems[0]

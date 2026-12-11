@@ -47,6 +47,25 @@ def _find(m: dict[str, int], start: str, default: int) -> int:
     return default
 
 
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(s or "").lower()).strip()
+
+
+def _match_row(cell_id: str, company: str, position: int, n_rows: int, data: dict) -> tuple[str, str]:
+    """Find the saved record for a sheet row. The # cell is the normal key. If it was changed (renumbered, retyped, lost in a
+    re-save), fall back to the company name. Returns (id, how); id is "" when nothing fits."""
+    if cell_id in data:
+        return cell_id, ""
+    if cell_id.isdigit():                                             # "3" -> "PHO-003"
+        for k in data:
+            if k.rsplit("-", 1)[-1].isdigit() and int(k.rsplit("-", 1)[-1]) == int(cell_id) and company and _norm(data[k]["company"]) == _norm(company):
+                return k, "the # cell was changed; matched by number and company"
+    names = [k for k, v in data.items() if company and _norm(v["company"]) == _norm(company)]
+    if len(names) == 1:
+        return names[0], "the # cell was changed; matched by company name"
+    return "", ""        # no guessing by row position: a wrong match would put one company's facts in another's email
+
+
 def read_approved(path: str | Path) -> tuple[list[Approved], dict, list[str]]:
     wb = load_workbook(path, data_only=False)
     data = {}
@@ -68,15 +87,20 @@ def read_approved(path: str | Path) -> tuple[list[Approved], dict, list[str]]:
     c_scores = [_find(cm, nm.lower(), 22 + k) for k, nm in enumerate(config.CRITERIA)]
     out: list[Approved] = []
     problems: list[str] = []
-    for row in ws.iter_rows(min_row=5):
-        oid = _s(row[c_id].value)
-        if not oid or oid not in data:
-            continue
+    rows = [r for r in ws.iter_rows(min_row=5) if _s(r[c_id].value) or _s(r[c_co].value)]
+    unmatched = 0
+    for pos, row in enumerate(rows):
         approve = _s(row[c_app].value).lower()
         if approve not in ("yes", "y"):
             continue
+        oid, how = _match_row(_s(row[c_id].value), _s(row[c_co].value), pos, len(rows), data)
+        if not oid:
+            unmatched += 1
+            continue
         o = from_dict(data[oid])
         warns: list[str] = []
+        if how:
+            warns.append(f"Row {_s(row[c_id].value) or pos + 1}: {how}. Do not edit the # column.")
         # human edits win
         o.company = _s(row[c_co].value) or o.company
         prod = _s(row[c_prod].value)
@@ -121,7 +145,10 @@ def read_approved(path: str | Path) -> tuple[list[Approved], dict, list[str]]:
             if ev and ev not in ("yes", "y", "no", "n"):
                 warns.append(f"EOY value '{ev}' is not Yes or No: normal (non-EOY) emails are drafted.")
         out.append(Approved(opp=o, over_hold=held, eoy=eoy, notes=_s(row[c_notes].value), warnings=warns))
-    if not out:
+    if unmatched:
+        problems.append(f"{unmatched} row(s) have Approve = Yes but could not be matched to the saved data (the # column was changed and the "
+                        "company name no longer matches). Do not edit the # column; use the file the tool created.")
+    if not out and not unmatched:
         problems.append("No rows have Approve = Yes. Nothing to draft.")
     return out, meta, problems
 
